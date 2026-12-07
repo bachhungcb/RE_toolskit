@@ -1,0 +1,25 @@
+# Tool worker: runs allow-listed external forensic tools (Eric Zimmerman's
+# EZ tools are .NET) on artifact uploads. The tools themselves are NOT baked
+# in: they live in ./tools on the VPS and are mounted read-only at /tools.
+ARG DOTNET_VERSION=10.0
+
+FROM mcr.microsoft.com/dotnet/runtime:${DOTNET_VERSION} AS dotnet
+
+FROM python:3.12-slim
+# .NET runtime needs ICU (EZ tools format dates/cultures) and libstdc++.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zlib1g \
+      $(apt-cache search --names-only '^libicu[0-9]+$' | awk '{print $1}' | sort | tail -1) \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=dotnet /usr/share/dotnet /usr/share/dotnet
+RUN ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet && dotnet --list-runtimes
+RUN pip install --no-cache-dir "redis>=5.0" "pyyaml>=6.0"
+
+WORKDIR /app
+COPY common.py tool_main.py ./
+COPY toolrunner ./toolrunner
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_ROLL_FORWARD=Major
+USER 10001:10001
+CMD ["python", "-u", "tool_main.py"]

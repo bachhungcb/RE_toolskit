@@ -10,6 +10,8 @@
   const processes = $derived(iocs.processes ?? []);
   const services = $derived(iocs.services ?? []);
   const isMemory = $derived(iocs.sample_info?.file_type === 'memory');
+  const alerts = $derived(iocs.alerts ?? []);
+  const tools = $derived(iocs.tools ?? []);
 
   // Plain-text defanged list for pasting into tickets / blocklists.
   function exportDefanged() {
@@ -43,6 +45,41 @@
     </section>
   {/if}
 
+  {#if tools.length}
+    <section>
+      <h3>Tool ngoài ({tools.length})</h3>
+      <table>
+        <thead><tr><th>Tool</th><th>File đầu vào</th><th>Trạng thái</th><th>Số dòng</th><th>Cảnh báo</th></tr></thead>
+        <tbody>
+          {#each tools as t}
+            <tr>
+              <td>{t.tool}</td><td>{t.inputs}</td>
+              <td class={t.status === 'ok' ? 'good' : 'warn'}>{t.status}</td>
+              <td>{t.rows?.toLocaleString()}</td><td class={t.alerts ? 'bad' : 'muted'}>{t.alerts}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </section>
+  {/if}
+
+  {#if alerts.length}
+    <section>
+      <h3>Cảnh báo từ tool ({alerts.length})</h3>
+      <table>
+        <thead><tr><th>+</th><th>Tool</th><th>Cảnh báo</th><th>Số lần</th><th>ATT&CK</th></tr></thead>
+        <tbody>
+          {#each alerts as a}
+            <tr>
+              <td class="bad mono">+{a.points}</td><td>{a.tool}</td><td>{a.title}</td><td>{a.count}</td>
+              <td class="mono">{a.mitre?.[0] ?? ''}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </section>
+  {/if}
+
   <section>
     <h3>Mạng ({network.length})</h3>
     {#if network.length}
@@ -53,7 +90,7 @@
             <tr>
               <td>{n.type}</td><td class="mono break">{n.defanged ?? n.value}</td>
               {#if isMemory}<td class="mono">{n.port ?? ''}</td><td>{n.process ?? ''}{n.pid != null ? ` (${n.pid})` : ''}</td>{/if}
-              <td class="muted">{n.status ?? n.state ?? ''}</td><td>{n.confidence ?? ''}</td>
+              <td class="muted">{n.status ?? n.state ?? n.source ?? ''}</td><td>{n.confidence ?? ''}</td>
             </tr>
           {/each}
         </tbody>

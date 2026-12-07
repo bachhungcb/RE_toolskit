@@ -102,8 +102,11 @@ services:
       MEM_CONCURRENCY: ${MEM_CONCURRENCY:-1}
       MEM_JOB_TIMEOUT: ${MEM_JOB_TIMEOUT:-7200}
       VOL_PLUGIN_TIMEOUT: ${VOL_PLUGIN_TIMEOUT:-1800}
-      VOL_SYMBOL_DIRS: /opt/vol/symbols;/symbols-extra
+      VOL_PARALLEL: ${VOL_PARALLEL:-3}
+      # First folder must be writable: Volatility saves generated symbols there.
+      VOL_SYMBOL_DIRS: /data/volcache/symbols;/opt/vol/symbols;/symbols-extra
       VOL_CACHE_DIR: /data/volcache
+      VOL_OFFLINE: "1"
     volumes:
       - ./data/samples:/data/samples:ro
       - ./data/results:/data/results
@@ -116,8 +119,38 @@ services:
     # Leaves room for the file worker, API and OS on an 8 GB VPS; the page cache
     # used to read the dump is reclaimable and does not need to fit here.
     mem_limit: 4g
-    cpus: 2.0
+    # Several Volatility plugins run in parallel (VOL_PARALLEL), one core each.
+    cpus: ${MEM_CPUS:-3}
     pids_limit: 256
+
+  # Artifacts (KAPE packages, .evtx, $MFT, hives) processed by the external
+  # tools declared in ${TOOLS_DIR}/tools.yml (Eric Zimmerman's tools...).
+  toolworker:
+    <<: *hardening
+    build: { context: ./worker, dockerfile: Dockerfile.tools }
+    user: "10001:10001"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /data
+      TOOLS_DIR: /tools
+      TOOLS_WORK_DIR: /work
+      TOOLS_CONCURRENCY: ${TOOLS_CONCURRENCY:-1}
+      TOOLS_JOB_TIMEOUT: ${TOOLS_JOB_TIMEOUT:-7200}
+      ARTIFACT_MAX_UNPACK_GB: ${ARTIFACT_MAX_UNPACK_GB:-20}
+    volumes:
+      - ./data/samples:/data/samples:ro
+      - ./data/results:/data/results
+      # Unpacked KAPE packages live here during a job (deleted afterwards).
+      - ./data/work:/work
+      # Tool binaries + tools.yml, read-only: the worker can run them, never change them.
+      - ${TOOLS_DIR:-./tools}:/tools:ro
+    tmpfs: ["/tmp:size=1g,nosuid"]
+    # Internal network only: tools cannot reach the internet (no beaconing, no updates).
+    networks: [internal]
+    depends_on: [redis]
+    mem_limit: 3g
+    cpus: 2.0
+    pids_limit: 512
 
   redis:
     <<: *hardening

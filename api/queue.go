@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	queueKey    = "triage:queue"  // API -> file worker jobs
-	memQueueKey = "mem:queue"     // API -> memory (Volatility 3) worker jobs
-	eventsKey   = "triage:events" // worker -> API status changes
+	queueKey      = "triage:queue"  // API -> file worker jobs
+	memQueueKey   = "mem:queue"     // API -> memory (Volatility 3) worker jobs
+	toolsQueueKey = "tools:queue"   // API -> external-tool worker jobs (artifacts)
+	eventsKey     = "triage:events" // worker -> API status changes
 )
 
 type job struct {
@@ -37,16 +38,25 @@ type workerEvent struct {
 	} `json:"summary,omitempty"`
 }
 
+// queueFor picks the worker queue: file samples -> triage worker, memory
+// dumps -> Volatility worker, artifacts -> external-tool worker.
+func queueFor(kind string) string {
+	switch kind {
+	case kindMemory:
+		return memQueueKey
+	case kindArtifact:
+		return toolsQueueKey
+	}
+	return queueKey
+}
+
 func (a *App) enqueue(ctx context.Context, sha, name, kind string, vt bool) error {
 	j := job{SHA256: sha, Filename: name, Kind: kind, VT: vt}
 	var md5s, sha1s sql.NullString
 	_ = a.db.QueryRow(`SELECT md5, sha1 FROM samples WHERE sha256=?`, sha).Scan(&md5s, &sha1s)
 	j.MD5, j.SHA1 = md5s.String, sha1s.String
 	b, _ := json.Marshal(j)
-	key := queueKey
-	if kind == kindMemory {
-		key = memQueueKey
-	}
+	key := queueFor(kind)
 	pipe := a.rdb.TxPipeline()
 	pipe.Del(ctx, "log:"+sha)
 	pipe.LPush(ctx, key, b)
@@ -113,9 +123,12 @@ func (a *App) requeueUnfinished(ctx context.Context) {
 		}
 		time.Sleep(time.Second)
 	}
-	n1, _ := a.rdb.LLen(ctx, queueKey).Result()
-	n2, _ := a.rdb.LLen(ctx, memQueueKey).Result()
-	if n1+n2 > 0 {
+	var queued int64
+	for _, k := range []string{queueKey, memQueueKey, toolsQueueKey} {
+		n, _ := a.rdb.LLen(ctx, k).Result()
+		queued += n
+	}
+	if queued > 0 {
 		return // queue survived; nothing lost
 	}
 	rows, err := a.db.Query(`SELECT sha256, filename, kind FROM samples WHERE status IN ('queued','running')`)

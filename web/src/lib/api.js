@@ -61,18 +61,21 @@ export function uploadSample(file, { force = false, vt = false } = {}, onProgres
   });
 }
 
-// Resumable chunked upload for big files (memory dumps). The upload id is kept
-// in localStorage, so picking the same file again after a network drop or a
-// page reload continues from the last committed chunk.
-export async function uploadChunked(file, { kind = 'memory', force = false } = {}, onProgress, signal) {
+// Resumable chunked upload for big files (memory dumps, artifact packages).
+// Several chunks are sent in parallel (`parallel`, default 4): this helps when
+// one TCP connection cannot fill the link (high latency to the VPS). The upload
+// id is kept in localStorage, so picking the same file again after a network
+// drop or a page reload skips the chunks the server already has.
+export async function uploadChunked(file, { kind = 'memory', force = false, parallel = 4 } = {}, onProgress, signal) {
   const key = `upload:${kind}:${file.name}:${file.size}:${file.lastModified}`;
   let id = localStorage.getItem(key);
-  let offset = 0;
   let chunk = 32 << 20;
+  let offset = 0;
+  let pending = [];
   if (id) {
     try {
       const st = await api(`/api/uploads/${id}`);
-      offset = st.offset;
+      ({ offset, pending } = st);
       chunk = st.chunk_size;
     } catch {
       id = null;
@@ -84,46 +87,79 @@ export async function uploadChunked(file, { kind = 'memory', force = false } = {
     chunk = r.chunk_size;
     localStorage.setItem(key, id);
   }
-  const started = performance.now();
-  const startOffset = offset;
-  onProgress?.(offset / file.size, 0);
 
-  while (offset < file.size) {
-    if (signal?.aborted) throw new ApiError(0, 'đã hủy');
-    const end = Math.min(offset + chunk, file.size);
-    let attempt = 0;
-    for (;;) {
+  const total = Math.ceil(file.size / chunk);
+  const lenOf = (i) => Math.min(chunk, file.size - i * chunk);
+  const done = new Set(pending);
+  for (let i = 0; i < Math.floor(offset / chunk); i++) done.add(i);
+  const todo = [];
+  for (let i = 0; i < total; i++) if (!done.has(i)) todo.push(i);
+
+  let sent = [...done].reduce((n, i) => n + lenOf(i), 0);
+  const startBytes = sent;
+  const started = performance.now();
+  const report = () => {
+    const secs = (performance.now() - started) / 1000;
+    onProgress?.(sent / file.size, secs > 0.5 ? (sent - startBytes) / secs : 0);
+  };
+  report();
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function putChunk(i) {
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw new ApiError(0, 'đã tạm dừng');
       try {
-        const res = await fetch(`/api/uploads/${id}?offset=${offset}`, {
+        const res = await fetch(`/api/uploads/${id}?index=${i}`, {
           method: 'PUT',
           headers: { 'X-Requested-With': 're-toolkit', 'Content-Type': 'application/octet-stream' },
-          body: file.slice(offset, end),
+          body: file.slice(i * chunk, i * chunk + lenOf(i)),
           credentials: 'same-origin',
           signal,
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok) {
-          offset = data.offset;
-          break;
+        if (res.ok) return;
+        if (res.status === 429) {
+          await sleep(2000); // too far ahead of a slow chunk: wait, don't count as a failure
+          attempt--;
+          continue;
         }
-        if (res.status === 409 && typeof data.offset === 'number') {
-          offset = data.offset; // server knows better: resync
-          break;
-        }
+        if (res.status === 401) onUnauthorized();
         if (res.status === 404) localStorage.removeItem(key);
         if (res.status < 500 && res.status !== 400) throw new ApiError(res.status, data.error || res.statusText);
         throw new Error(data.error || res.statusText);
       } catch (e) {
-        if (e instanceof ApiError || signal?.aborted || ++attempt > 6) throw e;
-        await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** attempt)));
+        if (e instanceof ApiError || signal?.aborted || attempt >= 6) throw e;
+        await sleep(Math.min(30000, 1000 * 2 ** attempt));
       }
     }
-    const secs = (performance.now() - started) / 1000;
-    onProgress?.(offset / file.size, secs > 0 ? (offset - startOffset) / secs : 0);
   }
-  const done = await api(`/api/uploads/${id}/complete`, { method: 'POST', query: force ? { force: '1' } : undefined });
+
+  // Worker pool: each lane takes the lowest index left, so the server can
+  // assemble (and hash) the prefix as chunks arrive.
+  // A lane that fails for good stops the others from taking new chunks.
+  let next = 0;
+  let failed = false;
+  async function lane() {
+    while (!failed && next < todo.length) {
+      const i = todo[next++];
+      try {
+        await putChunk(i);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+      sent += lenOf(i);
+      report();
+    }
+  }
+  const lanes = Math.max(1, Math.min(8, parallel | 0));
+  const results = await Promise.allSettled(Array.from({ length: lanes }, lane));
+  const err = results.find((x) => x.status === 'rejected');
+  if (err) throw err.reason;
+
+  const r = await api(`/api/uploads/${id}/complete`, { method: 'POST', query: force ? { force: '1' } : undefined });
   localStorage.removeItem(key);
-  return done;
+  return r;
 }
 
 export const fmtSize = (n) => {

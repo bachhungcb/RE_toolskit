@@ -18,23 +18,30 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
-// Resumable chunked uploads for multi-GB memory dumps.
+// Resumable chunked uploads for multi-GB memory dumps and artifact packages.
 //
 //	POST   /api/uploads                {filename,size,kind}  -> {id, chunk_size, offset}
-//	GET    /api/uploads/{id}                                  -> {offset, size}
-//	PUT    /api/uploads/{id}?offset=N  raw chunk body         -> {offset}
+//	GET    /api/uploads/{id}                                  -> {offset, size, pending}
+//	PUT    /api/uploads/{id}?index=N   raw chunk body         -> {offset, pending}
 //	POST   /api/uploads/{id}/complete?force=1                 -> same as POST /api/samples
 //	DELETE /api/uploads/{id}
 //
-// Chunks must arrive in order; the hash state (SHA-256/SHA-1/MD5) is updated
-// as they land and saved next to the partial file, so completing a 16 GB dump
-// is instant and an upload can resume after a network drop or an API restart.
+// Chunks may arrive in any order and in parallel (the browser sends several at
+// once). Each lands in its own file first; chunks that continue the assembled
+// prefix are appended to the partial file and fed to SHA-256/SHA-1/MD5, whose
+// state is saved next to it. So completing a 16 GB dump is instant and an
+// upload resumes after a network drop or an API restart.
 
-const chunkSize = 32 << 20
+const (
+	chunkSize = 32 << 20
+	// Chunks may run at most this far ahead of the assembled prefix (disk bound: 1 GB).
+	chunkWindow = 32
+)
 
 var uploadIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -63,6 +70,33 @@ func lockUpload(id string) func() {
 func (a *App) uploadPaths(id string) (part, meta string) {
 	base := filepath.Join(a.cfg.DataDir, "uploads", id)
 	return base + ".part", base + ".json"
+}
+
+func (a *App) chunkPath(id string, n int64) string {
+	return filepath.Join(a.cfg.DataDir, "uploads", fmt.Sprintf("%s.c%d", id, n))
+}
+
+// pendingChunks lists chunks received but not yet assembled.
+func (a *App) pendingChunks(m *uploadMeta) []int64 {
+	out := []int64{}
+	matches, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "uploads", m.ID+".c*"))
+	assembled := m.Offset / chunkSize
+	for _, p := range matches {
+		n, err := strconv.ParseInt(strings.TrimPrefix(filepath.Ext(p), ".c"), 10, 64)
+		if err == nil && n >= assembled {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func (m *uploadMeta) chunkLen(n int64) int64 {
+	l := m.Size - n*chunkSize
+	if l > chunkSize {
+		l = chunkSize
+	}
+	return l
 }
 
 func (a *App) loadUpload(id string) (*uploadMeta, error) {
@@ -98,7 +132,7 @@ func restoreHash(h hash.Hash, state []byte) (hash.Hash, error) {
 }
 
 func (a *App) limitFor(kind string) int64 {
-	if kind == kindMemory {
+	if kind == kindMemory || kind == kindArtifact {
 		return a.cfg.MaxDumpBytes
 	}
 	return a.cfg.MaxUploadBytes
@@ -137,9 +171,7 @@ func (a *App) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if req.Kind != kindMemory {
-		req.Kind = kindFile
-	}
+	req.Kind = normKind(req.Kind, kindFile)
 	if req.Size <= 0 {
 		httpError(w, http.StatusBadRequest, "empty file")
 		return
@@ -191,74 +223,124 @@ func (a *App) handleUploadStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": m.ID, "offset": m.Offset, "size": m.Size, "chunk_size": chunkSize})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": m.ID, "offset": m.Offset, "size": m.Size, "chunk_size": chunkSize, "pending": a.pendingChunks(m),
+	})
 }
 
+// handleUploadChunk receives chunk N. The body is streamed to its own file
+// without holding the upload lock, so several chunks upload in parallel; the
+// lock only covers renaming it into place and assembling the prefix.
 func (a *App) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	m, ok := a.uploadFor(w, r)
 	if !ok {
 		return
 	}
+	n, err := strconv.ParseInt(r.URL.Query().Get("index"), 10, 64)
+	total := (m.Size + chunkSize - 1) / chunkSize
+	if err != nil || n < 0 || n >= total {
+		httpError(w, http.StatusBadRequest, "invalid chunk index")
+		return
+	}
+	if n < m.Offset/chunkSize {
+		writeJSON(w, http.StatusOK, map[string]any{"offset": m.Offset, "pending": a.pendingChunks(m)})
+		return
+	}
+	if n >= m.Offset/chunkSize+chunkWindow {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "chunk too far ahead; retry later", "offset": m.Offset})
+		return
+	}
+
+	want := m.chunkLen(n)
+	tmp, err := os.CreateTemp(filepath.Join(a.cfg.DataDir, "uploads"), m.ID+".tmp*")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "storage error")
+		return
+	}
+	defer os.Remove(tmp.Name()) // no-op once renamed
+	got, err := io.Copy(tmp, http.MaxBytesReader(w, r.Body, want))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || got != want {
+		msg := fmt.Sprintf("chunk %d incomplete: %d of %d bytes", n, got, want)
+		if err != nil {
+			msg += ": " + err.Error()
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": msg, "offset": m.Offset})
+		return
+	}
+
 	defer lockUpload(m.ID)()
 	if m, ok = a.uploadFor(w, r); !ok { // re-read under the lock
 		return
 	}
-	off, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
-	if err != nil || off != m.Offset {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset mismatch", "offset": m.Offset})
+	if n >= m.Offset/chunkSize {
+		if err := os.Rename(tmp.Name(), a.chunkPath(m.ID, n)); err != nil {
+			httpError(w, http.StatusInternalServerError, "storage error")
+			return
+		}
+	}
+	if err := a.assemble(m); err != nil {
+		a.log.Error("assemble upload", "id", m.ID, "err", err)
+		httpError(w, http.StatusInternalServerError, "storage error")
 		return
 	}
-	remaining := m.Size - m.Offset
-	if remaining <= 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"offset": m.Offset})
-		return
-	}
-	limit := int64(chunkSize)
-	if remaining < limit {
-		limit = remaining
-	}
+	writeJSON(w, http.StatusOK, map[string]any{"offset": m.Offset, "pending": a.pendingChunks(m)})
+}
 
+// assemble appends every chunk that continues the prefix to the partial file,
+// hashing as it goes. Caller holds the upload lock.
+func (a *App) assemble(m *uploadMeta) error {
+	next := m.Offset / chunkSize
+	if _, err := os.Stat(a.chunkPath(m.ID, next)); err != nil {
+		return nil
+	}
 	hs, err1 := restoreHash(sha256.New(), m.SHA256)
 	h1, err2 := restoreHash(sha1.New(), m.SHA1)
 	h5, err3 := restoreHash(md5.New(), m.MD5)
-	if err1 != nil || err2 != nil || err3 != nil {
-		httpError(w, http.StatusInternalServerError, "corrupt upload state; restart the upload")
-		return
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return err
 	}
 	part, _ := a.uploadPaths(m.ID)
 	f, err := os.OpenFile(part, os.O_WRONLY, 0o640)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, "storage error")
-		return
+		return err
 	}
 	defer f.Close()
-	// Drop any bytes past the committed offset (a previous chunk that failed half way).
+	// Drop bytes past the committed offset (a crash half way through an append).
 	if err := f.Truncate(m.Offset); err != nil {
-		httpError(w, http.StatusInternalServerError, "storage error")
-		return
+		return err
 	}
 	if _, err := f.Seek(m.Offset, io.SeekStart); err != nil {
-		httpError(w, http.StatusInternalServerError, "storage error")
-		return
+		return err
 	}
-	body := http.MaxBytesReader(w, r.Body, limit)
-	n, err := io.Copy(io.MultiWriter(f, hs, h1, h5), body)
-	if err != nil {
-		// Nothing committed: the next PUT at the same offset truncates and retries.
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "chunk interrupted: " + err.Error(), "offset": m.Offset})
-		return
+	buf := make([]byte, 1<<20)
+	for m.Offset < m.Size {
+		cp := a.chunkPath(m.ID, m.Offset/chunkSize)
+		c, err := os.Open(cp)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
+			return err
+		}
+		k, err := io.CopyBuffer(io.MultiWriter(f, hs, h1, h5), c, buf)
+		c.Close()
+		if err != nil {
+			return err
+		}
+		if k != m.chunkLen(m.Offset/chunkSize) {
+			_ = os.Remove(cp)
+			return fmt.Errorf("chunk %d has %d bytes", m.Offset/chunkSize, k)
+		}
+		m.Offset += k
+		m.SHA256, m.SHA1, m.MD5 = marshalHash(hs), marshalHash(h1), marshalHash(h5)
+		if err := a.saveUpload(m); err != nil {
+			return err
+		}
+		_ = os.Remove(cp)
 	}
-	if n == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty chunk", "offset": m.Offset})
-		return
-	}
-	m.Offset += n
-	m.SHA256, m.SHA1, m.MD5 = marshalHash(hs), marshalHash(h1), marshalHash(h5)
-	if err := a.saveUpload(m); err != nil {
-		httpError(w, http.StatusInternalServerError, "storage error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"offset": m.Offset})
+	return nil
 }
 
 func (a *App) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
@@ -280,6 +362,7 @@ func (a *App) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 	h5, _ := restoreHash(md5.New(), m.MD5)
 	part, metaPath := a.uploadPaths(m.ID)
 	_ = os.Remove(metaPath)
+	a.removeChunks(m.ID)
 	uploadLocks.Delete(m.ID)
 	a.registerSample(w, r, newSample{
 		tmpPath: part, name: m.Filename, size: m.Size, kind: m.Kind,
@@ -297,7 +380,17 @@ func (a *App) handleUploadAbort(w http.ResponseWriter, r *http.Request) {
 	part, metaPath := a.uploadPaths(m.ID)
 	_ = os.Remove(part)
 	_ = os.Remove(metaPath)
+	a.removeChunks(m.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *App) removeChunks(id string) {
+	for _, pat := range []string{id + ".c*", id + ".tmp*"} {
+		matches, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "uploads", pat))
+		for _, p := range matches {
+			_ = os.Remove(p)
+		}
+	}
 }
 
 // ── Inbox: files copied to the VPS with scp/rsync into ./data/inbox ──
@@ -343,9 +436,7 @@ func (a *App) handleInboxImport(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "invalid name")
 		return
 	}
-	if req.Kind != kindFile {
-		req.Kind = kindMemory
-	}
+	req.Kind = normKind(req.Kind, kindMemory)
 	src := filepath.Join(a.inboxDir(), req.Name)
 	unlock := lockUpload("inbox:" + req.Name)
 	defer unlock()

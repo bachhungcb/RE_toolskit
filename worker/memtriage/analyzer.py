@@ -14,10 +14,15 @@ verdict scale as the static `triage` engine.
 
 import base64
 import ipaddress
+import os
 import re
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 from memtriage.vol import PluginError, run_plugin
+
+# Plugins run at the same time (each is one Volatility process on one core).
+PARALLEL = int(os.environ.get("VOL_PARALLEL", "3"))
 
 # ── Knowledge tables ─────────────────────────────────────────
 
@@ -165,12 +170,25 @@ class MemoryTriage:
         self.plugin_status = {}     # plugin -> "ok (12s, 345 rows)" | "failed: ..."
         self.malfind_rows = []
         self.score = 0
+        self._futures = {}
+        self._pool = None
 
     # ── helpers ──
+    def prefetch(self, plugins):
+        """Start independent plugins in parallel. Volatility is single-threaded
+        Python, so one plugin keeps one core busy; running several at once uses
+        the other cores. Results are picked up in order by _run()."""
+        workers = max(1, min(PARALLEL, len(plugins)))
+        self._pool = ThreadPoolExecutor(max_workers=workers)
+        for p in plugins:
+            self._futures[p] = self._pool.submit(run_plugin, self.dump, p, self.outdir, ())
+        print(f"  {len(plugins)} plugins started, {workers} at a time (VOL_PARALLEL)")
+
     def _run(self, plugin, required=False, extra=()):
-        print(f"  ▶ {plugin} …")
+        fut = None if extra else self._futures.pop(plugin, None)
+        print(f"  ▶ {plugin} …" + (" (running in parallel)" if fut else ""))
         try:
-            rows, took = run_plugin(self.dump, plugin, self.outdir, extra)
+            rows, took = fut.result() if fut else run_plugin(self.dump, plugin, self.outdir, extra)
         except PluginError as e:
             self.plugin_status[plugin] = f"failed: {str(e).splitlines()[0]}"
             print(f"  ⚠ {e}")
@@ -203,8 +221,9 @@ class MemoryTriage:
         except PluginError as e:
             raise RuntimeError(
                 "Volatility could not identify this dump. Either it is not a Windows memory image, "
-                "or the bundled symbol pack has no symbols for this Windows build. Generate the ISF "
-                "for that build (see README) and put it in data/symbols, then re-run.\n" + str(e))
+                "or the bundled symbol pack has no symbols for this Windows build. Either enable "
+                "docker-compose.symbols.yml (downloads the kernel PDB from Microsoft once, then cached) "
+                "or put the ISF for that build in data/symbols (see README), then re-run.\n" + str(e))
         for r in rows:
             k, v = r.get("Variable"), r.get("Value")
             if k:
@@ -414,7 +433,11 @@ class MemoryTriage:
     def run(self):
         print(f"\n{'=' * 60}\n  MEMORY TRIAGE — Volatility 3\n  {self.name}\n{'=' * 60}")
         self.phase1_identify()
+        # windows.info has resolved and cached the kernel symbols; the rest only read them.
+        self.prefetch(["windows.pslist", "windows.psscan", "windows.cmdline", "windows.malfind",
+                       "windows.netscan", "windows.svcscan", "windows.dlllist", "windows.pstree"])
         self.phase2_processes()
         self.phase3_injection()
         self.phase4_network()
+        self._pool.shutdown(wait=True)
         self.phase5_heuristics()

@@ -6,10 +6,17 @@ import subprocess
 import time
 
 VOL_BIN = os.environ.get("VOL_BIN", "vol")
-# Bundled symbol pack + an optional folder for extra ISF files (newer Windows builds).
-SYMBOL_DIRS = os.environ.get("VOL_SYMBOL_DIRS", "/opt/vol/symbols;/symbols-extra")
 CACHE_DIR = os.environ.get("VOL_CACHE_DIR", "/data/volcache")
+# Volatility writes symbols it generates (from a PDB) into the FIRST symbol
+# folder, so that one must be writable: a folder in the persistent cache, then
+# the bundled pack (read-only image layer), then extra ISF files from the admin.
+WRITABLE_SYMBOLS = os.path.join(CACHE_DIR, "symbols")
+SYMBOL_DIRS = os.environ.get("VOL_SYMBOL_DIRS", f"{WRITABLE_SYMBOLS};/opt/vol/symbols;/symbols-extra")
 PLUGIN_TIMEOUT = int(os.environ.get("VOL_PLUGIN_TIMEOUT", "1800"))
+# VOL_OFFLINE=0 lets Volatility download the kernel PDB from Microsoft's symbol
+# server for Windows builds missing from the pack (needs the symbols overlay,
+# which gives this worker internet access). Generated symbols are cached.
+OFFLINE = os.environ.get("VOL_OFFLINE", "1") != "0"
 
 
 class PluginError(Exception):
@@ -29,9 +36,9 @@ def flatten(rows):
 
 def run_plugin(dump, plugin, outdir, extra_args=(), timeout=PLUGIN_TIMEOUT):
     """Run one plugin, save its JSON to <outdir>/vol_<plugin>.json and return the rows."""
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(os.path.join(WRITABLE_SYMBOLS, "windows"), exist_ok=True)
     out_path = os.path.join(outdir, f"vol_{plugin}.json")
-    cmd = [VOL_BIN, "-q", "--offline", "-r", "json",
+    cmd = [VOL_BIN, "-q", *(["--offline"] if OFFLINE else []), "-r", "json",
            "-s", SYMBOL_DIRS, "--cache-path", CACHE_DIR,
            "-f", dump, plugin, *extra_args]
     started = time.time()

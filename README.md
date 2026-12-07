@@ -81,13 +81,31 @@ Sao lưu: thư mục `./data` (DB SQLite ở `data/db/app.db`, mẫu, kết qu�
 
 Trên trang chủ chọn tab **Memory dump (Windows)**. Worker riêng `memworker` chạy Volatility 3 hoàn toàn offline, mỗi lần 1 dump (container giới hạn 4 GB RAM, 2 CPU), các plugin: `windows.info`, `pslist`, `psscan`, `pstree`, `cmdline`, `malfind`, `dlllist`, `netscan`, `svcscan`, `handles` (chỉ cho tiến trình bị gắn cờ). Kết quả vẫn là `malware_report_<file>.md` + `IOCs_<file>.json` (thêm `processes`, `services`), và JSON thô của từng plugin `vol_<plugin>.json`.
 
-- **Đưa dump lên**: upload trên web theo từng phần 32 MB, có thể tải tiếp sau khi mất mạng (chọn lại đúng file). Dump rất lớn thì chép thẳng lên VPS rồi bấm **Phân tích** trong mục Inbox:
+- **Đưa dump lên**: upload trên web theo từng phần 32 MB, gửi song song nhiều phần cùng lúc (mặc định 4 luồng, chỉnh 1–8 ngay trên trang), có thể tải tiếp sau khi mất mạng (chọn lại đúng file). Nhiều luồng giúp nhanh hơn khi ping tới VPS cao; nếu một luồng đã dùng hết băng thông upload thì tăng thêm không nhanh hơn. Dump rất lớn thì chép thẳng lên VPS rồi bấm **Phân tích** trong mục Inbox:
   ```bash
   scp memory.raw user@vps:/đường/dẫn/RE_toolskit/data/inbox/
   ```
-- **Symbol**: gói `windows.zip` chính thức của Volatility được tải và kiểm SHA-256 lúc build image (~1 GB, chỉ tải lần đầu nhờ cache layer). Nếu dump thuộc bản Windows mới chưa có trong gói, `windows.info` sẽ báo lỗi; tạo file ISF cho đúng PDB bằng `volatility3/framework/symbols/windows/pdbconv.py` trên máy có internet rồi chép vào `data/symbols/windows/` (thư mục này được mount vào worker ở `/symbols-extra`).
+- **Symbol**: gói `windows.zip` chính thức của Volatility được tải và kiểm SHA-256 lúc build image (~1 GB, chỉ tải lần đầu nhờ cache layer). Gói này không có các bản Windows mới; khi đó `windows.info` báo lỗi không nhận diện được dump. Cách nhanh nhất: bật overlay `docker-compose.symbols.yml` (thêm vào `COMPOSE_FILE` trong `.env`, rồi `docker compose up -d`) để memworker tải PDB kernel từ máy chủ symbol của Microsoft. Symbol sinh ra được lưu ở `data/volcache/symbols`, lần sau chạy offline vẫn dùng được, nên có thể tắt overlay sau đó. Cách thủ công: tạo ISF bằng `pdbconv.py` trên máy có internet rồi chép vào `data/symbols/windows/`.
+- **Tốc độ**: Volatility chạy đơn luồng, mỗi plugin chỉ dùng 1 nhân. Sau `windows.info`, các plugin còn lại chạy song song `VOL_PARALLEL` (mặc định 3) trên `MEM_CPUS` nhân (mặc định 3).
 - **Dung lượng**: mặc định xóa dump sau khi phân tích xong (`KEEP_DUMPS=false`), chỉ giữ kết quả; muốn phân tích lại phải upload lại. API từ chối upload nếu ổ đĩa còn dưới 2 GB sau khi nhận file. Upload dở dang bị dọn sau 24 giờ.
 - Biến cấu hình: `MAX_DUMP_GB`, `KEEP_DUMPS`, `MEM_CONCURRENCY`, `MEM_JOB_TIMEOUT`, `VOL_PLUGIN_TIMEOUT` (xem `.env.example`).
+
+## Artifact và tool ngoài (Eric Zimmerman's tools)
+
+Tab **Artifact / KAPE** nhận gói KAPE (`.zip`, `.tar.gz`) hoặc từng file `.evtx`, `$MFT`, registry hive (`NTUSER.DAT`, `SYSTEM`, `SOFTWARE`, `Amcache.hve`…). Worker riêng `toolworker` (có .NET runtime, mạng internal không internet, 1 job, 3 GB RAM) giải nén an toàn (chặn `../`, symlink, zip bomb, giới hạn `ARTIFACT_MAX_UNPACK_GB`), chọn tool theo tên file rồi chạy, đọc CSV/JSON đầu ra, áp luật cảnh báo và ghi `malware_report_*.md` + `IOCs_*.json` (thêm `alerts`, `tools`). CSV gốc của từng tool nằm trong mục file kết quả (`tool_<Tên>_*.csv`, log `tool_<Tên>.log`).
+
+1. Tải tool lên VPS (trong thư mục dự án):
+   ```bash
+   sudo apt install -y unzip
+   bash tools/fetch-ez.sh                      # EvtxECmd, MFTECmd, RECmd (bản .NET 9)
+   bash tools/fetch-ez.sh LECmd AmcacheParser  # thêm tool khác nếu cần
+   docker compose up -d --build toolworker
+   ```
+   Hoặc tự chép tool vào `tools/<Tên>/` (ví dụ `tools/EvtxECmd/EvtxECmd.dll`). Muốn để tool ở chỗ khác thì đặt `TOOLS_DIR=/opt/tools` trong `.env` và chép `tools/tools.yml` vào đó.
+2. Khai báo tool trong `tools/tools.yml`: file nào thì chạy (`match`), lệnh (`command`, chỉ dùng các biến `{tools} {root} {input} {out} {stem} {n}`), timeout, file đầu ra, cột cần quét IOC (`ioc_columns`) và luật cảnh báo (`alerts`: regex theo cột, điểm, MITRE). File được đọc lại ở mỗi job, sửa xong không cần restart.
+3. Chỉ chạy được những gì có trong file này; chương trình phải là `dotnet`/`python3` hoặc nằm trong thư mục tools. Web không bao giờ truyền lệnh hay tham số tùy ý.
+
+Lưu ý: image dùng .NET 10 runtime và `DOTNET_ROLL_FORWARD=Major` nên chạy được bản net6/net9 của EZ tools. PECmd trên Linux không giải nén được prefetch Windows 10+ nên không cấu hình sẵn; tool có GUI không dùng được. File ảnh đĩa (`.vhdx`, `.e01`) chưa được mở: xuất KAPE ra dạng file/zip.
 
 ## Chạy thử trên máy (Docker Desktop)
 
@@ -104,7 +122,8 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 
 ```
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
-worker/    Worker Python: triage (file mẫu) và memtriage (memory dump, Volatility 3)
+worker/    Worker Python: triage (file mẫu), memtriage (memory dump, Volatility 3), toolrunner (tool ngoài cho artifact)
+tools/     tools.yml (khai báo tool + luật cảnh báo), fetch-ez.sh; binary của tool không đưa vào git
 web/       Svelte SPA
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
 docker-compose.yml, docker-compose.vt.yml, .env.example
@@ -128,11 +147,11 @@ docker-compose.yml, docker-compose.vt.yml, .env.example
 | GET | `/api/samples/{sha256}/files[/{name}]` | Toàn bộ file kết quả |
 | POST | `/api/samples/{sha256}/rerun` | Phân tích lại |
 | DELETE | `/api/samples/{sha256}` | Xóa mẫu + kết quả |
-| POST | `/api/uploads` | `{filename,size,kind}` → `{id,chunk_size}` bắt đầu upload theo phần |
-| GET / PUT / DELETE | `/api/uploads/{id}` (`PUT ?offset=N`) | Trạng thái / gửi một phần / hủy |
+| POST | `/api/uploads` | `{filename,size,kind}` (`kind`: file, memory, artifact) → `{id,chunk_size}` bắt đầu upload theo phần |
+| GET / PUT / DELETE | `/api/uploads/{id}` (`PUT ?index=N`) | Trạng thái (kèm các phần đã nhận) / gửi phần thứ N, được gửi song song và không cần theo thứ tự / hủy |
 | POST | `/api/uploads/{id}/complete?force=1` | Ghép xong, đưa vào hàng đợi |
 | GET | `/api/inbox` | File đang có trong `data/inbox` |
-| POST | `/api/inbox/import` | `{name,kind:"memory",force}` |
+| POST | `/api/inbox/import` | `{name,kind,force}` (`kind`: memory hoặc artifact) |
 | GET | `/api/limits` | Giới hạn kích thước, dung lượng trống |
 
 Mọi request không phải GET phải có header `X-Requested-With: re-toolkit`.

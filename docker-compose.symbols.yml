@@ -1,0 +1,14 @@
+# Optional overlay: let the memory worker download Windows kernel symbols
+# (PDB) from Microsoft's symbol server when a dump's Windows build is not in
+# the bundled pack. Generated symbols are cached in data/volcache/symbols, so
+# you can turn this off again afterwards. Enable in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.symbols.yml
+# (combine with the VT overlay: docker-compose.yml:docker-compose.vt.yml:docker-compose.symbols.yml)
+services:
+  memworker:
+    environment:
+      VOL_OFFLINE: "0"
+    networks: [internal, egress]
+
+networks:
+  egress: {}

@@ -161,3 +161,9 @@ vite.config.ts.timestamp-*
 /data/
 __pycache__/
 
+
+# External tools are downloaded on the server (tools/fetch-ez.sh); only the config is versioned.
+/tools/*
+!/tools/tools.yml
+!/tools/README.md
+!/tools/fetch-ez.sh

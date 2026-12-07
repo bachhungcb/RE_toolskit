@@ -1,7 +1,7 @@
 <script>
   import { api, uploadSample, fmtSize, fmtTime, scoreClass } from '../lib/api.js';
   import { go } from '../lib/router.svelte.js';
-  import MemoryUpload from './MemoryUpload.svelte';
+  import LargeUpload from './LargeUpload.svelte';
   let { vtEnabled = false } = $props();
 
   let samples = $state([]);
@@ -68,10 +68,11 @@
   <div class="tabs">
     <button class:active={mode === 'file'} onclick={() => (mode = 'file')}>File mẫu</button>
     <button class:active={mode === 'memory'} onclick={() => (mode = 'memory')}>Memory dump (Windows)</button>
+    <button class:active={mode === 'artifact'} onclick={() => (mode = 'artifact')}>Artifact / KAPE</button>
   </div>
 
-  {#if mode === 'memory'}
-  <MemoryUpload />
+  {#if mode !== 'file'}
+  {#key mode}<LargeUpload kind={mode} />{/key}
   {:else}
   <div
     class="drop panel"
@@ -115,7 +116,7 @@
           <tr onclick={() => go(`/sample/${s.sha256}`)} style="cursor:pointer">
             <td>{s.filename}</td>
             <td class="mono"><a href="#/sample/{s.sha256}">{s.sha256.slice(0, 16)}…</a></td>
-            <td>{#if s.kind === 'memory'}<span class="badge">memory</span>{:else}{s.file_type ?? '—'}{/if}</td>
+            <td>{#if s.kind === 'memory' || s.kind === 'artifact'}<span class="badge">{s.kind}</span>{:else}{s.file_type ?? '—'}{/if}</td>
             <td>{fmtSize(s.size)}</td>
             <td class={scoreClass(s.score)}>{s.score ?? '—'}{s.score != null ? '/10' : ''}</td>
             <td>

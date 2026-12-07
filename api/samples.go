@@ -141,9 +141,21 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 	httpError(w, http.StatusBadRequest, "no file field in form")
 }
 
+// normKind maps a client-supplied kind to a known one.
+func normKind(k, def string) string {
+	switch k {
+	case kindFile, kindMemory, kindArtifact:
+		return k
+	}
+	return def
+}
+
 const (
 	kindFile   = "file"
 	kindMemory = "memory"
+	// kindArtifact: forensic artifacts (KAPE zip, .evtx, $MFT, registry hives)
+	// processed by external tools (Eric Zimmerman's tools etc.) in the tool worker.
+	kindArtifact = "artifact"
 )
 
 type newSample struct {

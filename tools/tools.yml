@@ -1,0 +1,234 @@
+# External tools run by the tool worker on artifact uploads (KAPE zip/tar,
+# .evtx, $MFT, registry hives). Only what is declared here can run: nothing
+# typed in the web UI becomes part of a command line.
+#
+# This folder is mounted read-only into the worker at /tools ({tools}).
+# Get the Eric Zimmerman tools with:  bash tools/fetch-ez.sh
+#
+# Placeholders: {tools} tools folder · {root} unpacked artifact · {out} output
+# folder for this tool · {input} one matched file (run: per_file) · {stem}
+# safe name of that file · {n} its index.
+# Alert rules: every regex under `where` (case-insensitive) must match the
+# same output row. Points of fired rules add up to the score (max 10).
+# Edit, then nothing to restart: the file is read at the start of every job.
+
+tools:
+  # ── Windows event logs ──────────────────────────────────────────────────
+  - name: EvtxECmd
+    description: Windows event logs (.evtx) with the bundled event maps
+    match: ["*.evtx"]
+    run: once
+    command: [dotnet, "{tools}/EvtxECmd/EvtxECmd.dll", -d, "{root}", --csv, "{out}", --csvf, EvtxECmd.csv]
+    timeout: 3600
+    outputs: ["*.csv"]
+    parse: csv
+    ioc_columns: [RemoteHost, PayloadData1, PayloadData2, PayloadData3, PayloadData4, PayloadData5, PayloadData6, ExecutableInfo]
+    alerts:
+      - title: Event log cleared
+        where: {EventId: '^(1102|104)$', Provider: 'Eventlog'}
+        points: 3
+        mitre: [T1070.001, "Indicator Removal: Clear Windows Event Logs"]
+        show: [TimeCreated, Computer, Channel, EventId, UserName, MapDescription]
+
+      - title: Service installed with a suspicious binary
+        where:
+          EventId: '^(7045|4697)$'
+          Payload: 'powershell|cmd(\.exe)?\s+/c|%comspec%|mshta|rundll32|regsvr32|\\temp\\|\\users\\public|\\programdata\\[^\\"]+\.exe|admin\$|-enc'
+        points: 3
+        mitre: [T1543.003, "Create or Modify System Process: Windows Service"]
+        show: [TimeCreated, Computer, PayloadData1, PayloadData2, ExecutableInfo]
+
+      - title: New service installed
+        where: {EventId: '^7045$', Provider: 'Service Control Manager'}
+        points: 1
+        mitre: [T1543.003, "Create or Modify System Process: Windows Service"]
+        show: [TimeCreated, Computer, PayloadData1, PayloadData2]
+
+      - title: Suspicious PowerShell script block
+        where:
+          EventId: '^4104$'
+          Payload: 'frombase64string|invoke-expression|\biex\s*[\(\$]|downloadstring|downloadfile|net\.webclient|invoke-webrequest|amsiutils|invoke-mimikatz|reflection\.assembly\]::load|virtualalloc|-encodedcommand'
+        points: 3
+        mitre: [T1059.001, "Command and Scripting Interpreter: PowerShell"]
+        show: [TimeCreated, Computer, PayloadData1, PayloadData2, ExecutableInfo]
+
+      - title: LOLBin used to download or proxy execution
+        where:
+          EventId: '^(4688|1)$'
+          Payload: 'certutil[^"]*(-urlcache|-decode)|mshta(\.exe)?\s+(https?|javascript|vbscript)|regsvr32[^"]*/i:https?|rundll32[^"]*javascript|bitsadmin[^"]*/transfer|wmic[^"]*process\s+call\s+create'
+        points: 3
+        mitre: [T1218, "System Binary Proxy Execution"]
+        show: [TimeCreated, Computer, UserName, ExecutableInfo]
+
+      - title: Shadow copies or backups deleted
+        where:
+          EventId: '^(4688|1)$'
+          Payload: 'vssadmin[^"]*delete\s+shadows|wmic[^"]*shadowcopy\s+delete|wbadmin[^"]*delete|bcdedit[^"]*recoveryenabled\s+no'
+        points: 3
+        mitre: [T1490, "Inhibit System Recovery"]
+        show: [TimeCreated, Computer, UserName, ExecutableInfo]
+
+      - title: Local user account created
+        where: {EventId: '^4720$'}
+        points: 2
+        mitre: [T1136.001, "Create Account: Local Account"]
+        show: [TimeCreated, Computer, UserName, PayloadData1, PayloadData2]
+
+      - title: Account added to a privileged group
+        where: {EventId: '^(4728|4732|4756)$', Payload: 'admin'}
+        points: 2
+        mitre: [T1098, "Account Manipulation"]
+        show: [TimeCreated, Computer, UserName, PayloadData1, PayloadData2]
+
+      - title: Scheduled task created
+        where: {EventId: '^(4698|106)$'}
+        points: 2
+        mitre: [T1053.005, "Scheduled Task/Job: Scheduled Task"]
+        show: [TimeCreated, Computer, UserName, PayloadData1, PayloadData2]
+
+      - title: Many failed logons (possible brute force)
+        where: {EventId: '^4625$'}
+        min_count: 50
+        points: 2
+        mitre: [T1110, "Brute Force"]
+        show: [TimeCreated, Computer, UserName, RemoteHost, PayloadData1]
+
+      - title: RDP logon (logon type 10)
+        where: {EventId: '^4624$', Payload: 'LogonType\W{1,30}10\b'}
+        points: 1
+        mitre: [T1021.001, "Remote Services: Remote Desktop Protocol"]
+        show: [TimeCreated, Computer, UserName, RemoteHost]
+
+      - title: Microsoft Defender detected malware
+        where: {EventId: '^(1006|1015|1116|1117)$', Provider: 'Defender'}
+        points: 3
+        show: [TimeCreated, Computer, PayloadData1, PayloadData2, PayloadData3]
+
+      - title: Microsoft Defender protection disabled
+        where: {EventId: '^(5001|5010|5012)$', Provider: 'Defender'}
+        points: 3
+        mitre: [T1562.001, "Impair Defenses: Disable or Modify Tools"]
+        show: [TimeCreated, Computer, MapDescription]
+
+  # ── NTFS master file table ──────────────────────────────────────────────
+  - name: MFTECmd
+    description: NTFS $MFT (file system timeline)
+    match: ["$mft", "mft", "*.mft"]
+    run: per_file
+    max_files: 4
+    command: [dotnet, "{tools}/MFTECmd/MFTECmd.dll", -f, "{input}", --csv, "{out}", --csvf, "MFTECmd_{n}.csv"]
+    timeout: 3600
+    outputs: ["*.csv"]
+    parse: csv
+    ioc_columns: [ZoneIdContents]
+    alerts:
+      - title: Executable or script in a user-writable folder
+        where:
+          InUse: '^true$'
+          Extension: '^\.(exe|dll|scr|ps1|bat|cmd|vbs|vbe|js|jse|hta|wsf|msi)$'
+          ParentPath: '\\(users\\public|appdata\\local\\temp|windows\\temp|\$recycle\.bin|perflogs)(\\|$)|\\programdata$'
+        points: 2
+        mitre: [T1204.002, "User Execution: Malicious File"]
+        show: [ParentPath, FileName, FileSize, Created0x10, Created0x30]
+        ioc: {type: path, value: "{ParentPath}\\{FileName}"}
+
+      - title: Known attacker / remote-access tool on disk
+        where:
+          FileName: '^(mimikatz|procdump(64)?|psexe[cs]|psexesvc|rubeus|sharphound|seatbelt|lazagne|nc(64)?|ngrok|plink|rclone|anydesk|atera|screenconnect|adfind|netscan|advanced_ip_scanner|cobaltstrike|beacon)[^\\]*\.(exe|dll|ps1)$'
+        points: 3
+        mitre: [T1588.002, "Obtain Capabilities: Tool"]
+        show: [ParentPath, FileName, FileSize, Created0x10]
+        ioc: {type: path, value: "{ParentPath}\\{FileName}"}
+
+      - title: Possible timestomping on an executable ($SI earlier than $FN)
+        where:
+          'SI<FN': '^true$'
+          Extension: '^\.(exe|dll|sys|ps1|bat|vbs|js|hta)$'
+        points: 2
+        mitre: [T1070.006, "Indicator Removal: Timestomp"]
+        show: [ParentPath, FileName, Created0x10, Created0x30]
+        ioc: {type: path, value: "{ParentPath}\\{FileName}"}
+
+      - title: Executable downloaded from the Internet (Zone.Identifier)
+        where:
+          FileName: '\.(exe|dll|scr|ps1|bat|cmd|vbs|js|hta|msi|iso|img|lnk|zip|rar|7z)(:|$)'
+          ZoneIdContents: 'ZoneId=3'
+        points: 1
+        mitre: [T1105, "Ingress Tool Transfer"]
+        show: [ParentPath, FileName, ZoneIdContents]
+
+  # ── Registry hives ──────────────────────────────────────────────────────
+  # Uses the Kroll batch file shipped with RECmd. Dirty hives are replayed with
+  # their .LOG1/.LOG2 files when present; for a lone hive without logs add "--nl".
+  - name: RECmd
+    description: Registry hives (NTUSER.DAT, UsrClass.dat, SYSTEM, SOFTWARE, SAM, Amcache.hve)
+    match: ["ntuser.dat", "usrclass.dat", "system", "software", "sam", "security", "default", "amcache.hve"]
+    run: once
+    command: [dotnet, "{tools}/RECmd/RECmd.dll", -d, "{root}", --bn, "{tools}/RECmd/BatchExamples/Kroll_Batch.reb", --csv, "{out}"]
+    timeout: 3600
+    outputs: ["*.csv"]
+    parse: csv
+    ioc_columns: [ValueData]
+    alerts:
+      - title: Run key launches a script host or a user-writable path
+        where:
+          KeyPath: 'CurrentVersion\\(Run|RunOnce|Policies\\Explorer\\Run)\b'
+          ValueData: 'powershell|cmd(\.exe)?\s*/c|mshta|wscript|cscript|rundll32|regsvr32|\\temp\\|\\users\\public|\\appdata\\|\\programdata\\[^\\]+\.exe|-enc'
+        points: 3
+        mitre: [T1547.001, "Boot or Logon Autostart Execution: Registry Run Keys"]
+        show: [HivePath, KeyPath, ValueName, ValueData, LastWriteTimestamp]
+        ioc: {type: registry, value: "{KeyPath}\\{ValueName}"}
+
+      - title: Service ImagePath in a user-writable path or script host
+        where:
+          KeyPath: 'Services\\'
+          ValueName: '^ImagePath$'
+          ValueData: '\\temp\\|\\users\\|\\programdata\\|powershell|cmd(\.exe)?\s*/c|%comspec%|mshta'
+        points: 3
+        mitre: [T1543.003, "Create or Modify System Process: Windows Service"]
+        show: [HivePath, KeyPath, ValueData, LastWriteTimestamp]
+        ioc: {type: registry, value: "{KeyPath}\\{ValueName}"}
+
+      - title: Winlogon Shell / Userinit modified
+        where:
+          KeyPath: 'Winlogon'
+          ValueName: '^(Shell|Userinit)$'
+          ValueData: '^(?!explorer\.exe\s*$)(?!c:\\windows\\system32\\userinit\.exe,?\s*$).+'
+        points: 3
+        mitre: [T1547.004, "Boot or Logon Autostart Execution: Winlogon Helper DLL"]
+        show: [HivePath, KeyPath, ValueName, ValueData]
+        ioc: {type: registry, value: "{KeyPath}\\{ValueName}"}
+
+      - title: Image File Execution Options debugger set
+        where: {KeyPath: 'Image File Execution Options', ValueName: '^Debugger$'}
+        points: 3
+        mitre: [T1546.012, "Event Triggered Execution: Image File Execution Options Injection"]
+        show: [HivePath, KeyPath, ValueData]
+        ioc: {type: registry, value: "{KeyPath}\\{ValueName}"}
+
+      - title: Microsoft Defender exclusion configured
+        where: {KeyPath: 'Windows Defender\\Exclusions'}
+        points: 2
+        mitre: [T1562.001, "Impair Defenses: Disable or Modify Tools"]
+        show: [HivePath, KeyPath, ValueName]
+
+  # ── More examples (disabled) ────────────────────────────────────────────
+  - name: LECmd
+    enabled: false
+    description: Shortcut files (.lnk)
+    match: ["*.lnk"]
+    run: once
+    command: [dotnet, "{tools}/LECmd/LECmd.dll", -d, "{root}", --csv, "{out}", --csvf, LECmd.csv]
+    outputs: ["*.csv"]
+    parse: csv
+    ioc_columns: [Arguments, NetworkPath, TargetIDAbsolutePath]
+
+  - name: AmcacheParser
+    enabled: false
+    description: Amcache.hve (program execution evidence)
+    match: ["amcache.hve"]
+    run: per_file
+    max_files: 2
+    command: [dotnet, "{tools}/AmcacheParser/AmcacheParser.dll", -f, "{input}", -i, --csv, "{out}"]
+    outputs: ["*.csv"]
+    parse: csv
