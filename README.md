@@ -5,14 +5,14 @@ Web nội bộ để triage malware tĩnh: upload mẫu, xem tiến độ phân 
 ## Kiến trúc
 
 ```
-Trình duyệt ──HTTPS/HTTP3──> Caddy ──> Go API ──LPUSH──> Redis ──BRPOP──> Python worker (triage)
+Trình duyệt ──HTTPS/HTTP2──> nginx ──> Go API ──LPUSH──> Redis ──BRPOP──> Python worker (triage)
                               │  SPA tĩnh    │ SQLite (WAL)        ▲ log/pubsub    │
                               │              └─ SSE <──────────────┘               └─ /data/results/<sha256>/
 ```
 
 | Thành phần | Công nghệ | Lý do |
 |---|---|---|
-| Reverse proxy | Caddy 2 | HTTPS Let's Encrypt tự động, HTTP/3, nén zstd, header bảo mật, CSP |
+| Reverse proxy | nginx (stable-alpine) + certbot | HTTPS Let's Encrypt tự gia hạn, HTTP/2, gzip tĩnh nén sẵn, SSE không buffer, rate limit login, header bảo mật, CSP |
 | Frontend | Svelte 5 + Vite (SPA tĩnh) | ~28 KB gzip trang đầu; thư viện Markdown chỉ tải khi mở báo cáo |
 | API | Go (net/http chuẩn) | Binary tĩnh ~15 MB RAM, upload stream thẳng xuống đĩa vừa băm SHA-256/SHA-1/MD5 |
 | DB | SQLite WAL (`modernc.org/sqlite`, không CGO) | Nhúng trong tiến trình, không tốn network round-trip; API là nơi ghi duy nhất |
@@ -39,7 +39,8 @@ Trình duyệt ──HTTPS/HTTP3──> Caddy ──> Go API ──LPUSH──> 
    bash deploy/setup.sh          # mở firewall 22/80/443, build và chạy stack
    docker compose exec api /api user add admin
    ```
-3. Mở `https://<domain>`, đăng nhập, vào **Cài đặt → Thiết lập MFA** để quét mã QR.
+3. Lần đầu nginx dùng chứng chỉ tự ký tạm; container `certbot` xin chứng chỉ Let's Encrypt (vài chục giây) và nginx tự reload. Xem tiến trình: `docker compose logs -f certbot`.
+4. Mở `https://<domain>`, đăng nhập, vào **Cài đặt → Thiết lập MFA** để quét mã QR.
 
 ### Tự động deploy bằng GitHub Actions
 
@@ -71,7 +72,8 @@ Tùy chọn:
 - **YARA**: chép rule vào `./rules`, đặt `YARA_RULES=/rules` trong `.env`.
 - **VirusTotal**: đặt `VT_ENABLED=true` và `VT_API_KEY` rồi chạy
   `docker compose -f docker-compose.yml -f docker-compose.vt.yml up -d` (mở internet cho worker).
-- **Giới hạn IP**: bỏ comment khối `remote_ip` trong `deploy/Caddyfile`.
+- **Giới hạn IP**: bỏ comment `allow`/`deny` trong `deploy/nginx/templates/default.conf.template`.
+- **Email Let's Encrypt**: đặt `LETSENCRYPT_EMAIL` để nhận cảnh báo hết hạn. `LETSENCRYPT_STAGING=1` khi cần thử mà không đụng giới hạn rate của Let's Encrypt.
 
 Sao lưu: thư mục `./data` (DB SQLite ở `data/db/app.db`, mẫu, kết quả). Với SQLite đang chạy, dùng
 `sqlite3 data/db/app.db ".backup backup.db"` hoặc Litestream.
@@ -79,10 +81,10 @@ Sao lưu: thư mục `./data` (DB SQLite ở `data/db/app.db`, mẫu, kết qu�
 ## Chạy thử trên máy (Docker Desktop)
 
 ```bash
-cp .env.example .env   # đặt DOMAIN=:80, COOKIE_SECURE=false, APP_SECRET=<chuỗi ≥32 ký tự>
+cp .env.example .env   # đặt DOMAIN=localhost, APP_SECRET=<chuỗi ≥32 ký tự>
 docker compose up -d --build
 docker compose exec api /api user add admin
-# mở http://localhost
+# mở https://localhost (chứng chỉ tự ký, trình duyệt sẽ cảnh báo)
 ```
 
 Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` tới `localhost:8080`).
@@ -93,7 +95,7 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
 worker/    Worker Python + package triage (engine phân tích)
 web/       Svelte SPA
-deploy/    Caddyfile, Dockerfile của web, script setup VPS
+deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
 docker-compose.yml, docker-compose.vt.yml, .env.example
 ```
 
