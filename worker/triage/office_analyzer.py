@@ -28,12 +28,16 @@ class OfficeAnalyzerMixin:
         self.office_info["external_refs"] = []
         self.office_info["embedded_objects"] = []
 
-        # Try oletools first
+        # oletools for VBA/XLM macros, then the structural checks (external
+        # template/relationship targets, embedded objects) which oletools
+        # does not score. Falls back to byte-level checks if oletools fails.
         if HAS_OLETOOLS:
-            self._analyze_office_oletools()
+            ok = self._analyze_office_oletools()
+            if not ok:
+                print("\n  [!] oletools could not parse the file — using basic analysis")
         else:
             print("\n  [!] oletools not installed — using basic analysis")
-            self._analyze_office_basic()
+        self._analyze_office_basic()
 
     def _analyze_office_oletools(self):
         """Office analysis with oletools."""
@@ -56,12 +60,18 @@ class OfficeAnalyzerMixin:
             vba = VBA_Parser(self.sample_path)
         except Exception as e:
             print(f"  VBA parse error: {e}")
-            return
+            return False
 
-        if not vba.detect_vba_macros():
-            print(f"\n  ✓ No VBA macros detected")
+        try:
+            has_macros = vba.detect_vba_macros()
+        except Exception as e:
+            print(f"  VBA detection error: {e}")
             vba.close()
-            return
+            return False
+        if not has_macros:
+            print(f"\n  ✓ No VBA/XLM macros detected")
+            vba.close()
+            return True
 
         self.office_info["macro_detected"] = True
         print(f"\n  🔴 VBA MACROS DETECTED")
@@ -128,6 +138,7 @@ class OfficeAnalyzerMixin:
             pass
 
         vba.close()
+        return True
 
     def _analyze_office_basic(self):
         """Basic Office analysis without oletools."""
@@ -149,7 +160,7 @@ class OfficeAnalyzerMixin:
 
             # Macros
             macros = [e for e in entries if "vbaProject" in e or "vbaData" in e]
-            if macros:
+            if macros and not self.office_info["macro_detected"]:
                 self.office_info["macro_detected"] = True
                 print(f"  🔴 MACRO FILES: {', '.join(macros)}")
                 self._add_suspicion(2, "VBA project found in OOXML")
@@ -159,8 +170,10 @@ class OfficeAnalyzerMixin:
             for rel_file in [e for e in entries if e.endswith(".rels")]:
                 try:
                     content = zf.read(rel_file).decode("utf-8", errors="replace")
-                    urls = re.findall(r'Target="(https?://[^"]+)"', content)
+                    urls = re.findall(r'Target="((?:https?|file|mhtml):[^"]+)"', content)
                     for url in urls:
+                        if url in self.office_info["external_refs"]:
+                            continue
                         self.office_info["external_refs"].append(url)
                         print(f"  🔴 External ref: {url}")
                         self._add_suspicion(2, f"External reference: {url}")
@@ -178,7 +191,7 @@ class OfficeAnalyzerMixin:
     def _analyze_ole_basic(self):
         """Basic OLE2 (legacy Office) analysis."""
         data = self.raw_data
-        if b"VBA" in data:
+        if b"VBA" in data and not self.office_info["macro_detected"]:
             self.office_info["macro_detected"] = True
             print(f"  🔴 VBA project stream detected")
             self._add_suspicion(2, "VBA project stream in OLE document")
@@ -187,6 +200,6 @@ class OfficeAnalyzerMixin:
         text = data.decode("utf-8", errors="replace")
         for category, keywords in OFFICE_SUSPICIOUS.items():
             found = [kw for kw in keywords if kw.lower() in text.lower()]
-            if found:
+            if found and category not in self.office_info["findings"]:
                 self.office_info["findings"][category] = found
                 print(f"  ⚠ [{category}]: {', '.join(found)}")

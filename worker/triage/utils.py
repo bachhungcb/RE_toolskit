@@ -7,6 +7,7 @@ import hashlib
 import math
 import re
 import subprocess
+import zipfile
 from pathlib import Path
 
 from triage.constants import (
@@ -109,13 +110,36 @@ def detect_file_type_magic(filepath: str) -> str:
     return "unknown"
 
 
-def detect_file_type(filepath: str) -> str:
-    """Detect file type from extension + magic bytes."""
-    ext = Path(filepath).suffix.lower()
+def _sniff_office_zip(filepath: str) -> bool:
+    """True if a ZIP is an OOXML (Word/Excel/PowerPoint) or ODF document,
+    whatever its file name. Needed because the web worker stores samples
+    under their SHA-256 with no extension."""
+    try:
+        with zipfile.ZipFile(filepath) as zf:
+            names = zf.namelist()
+    except Exception:
+        return False
+    if "[Content_Types].xml" in names:
+        return any(n.startswith(("word/", "xl/", "ppt/")) for n in names) or \
+            any(n.lower().endswith("vbaproject.bin") for n in names)
+    return "mimetype" in names and "content.xml" in names  # OpenDocument
+
+
+def detect_file_type(filepath: str, name_hint: str = None) -> str:
+    """Detect file type from magic bytes + content, using the extension of
+    name_hint (the original file name) when the path itself has none."""
+    ext = Path(name_hint or filepath).suffix.lower()
     magic = detect_file_type_magic(filepath)
 
     if magic == "pe":
         return "pe"
+    if magic == "ole":
+        return "office"
+    if magic == "zip" and _sniff_office_zip(filepath):
+        return "office"
+    with open(filepath, "rb") as f:
+        if f.read(5) == b"{\\rtf":
+            return "office"  # RTF (often carries OLE objects / exploits)
     if ext in SCRIPT_EXTENSIONS:
         return "script"
     if ext in OFFICE_EXTENSIONS or magic in ("ole", "zip"):
@@ -129,6 +153,8 @@ def detect_file_type(filepath: str) -> str:
             return "office"
     if magic == "elf":
         return "elf"
+    if magic != "unknown":
+        return "unknown"  # archive/image/PDF: binary, never treat as a script
 
     # Content-based script detection
     try:
@@ -164,9 +190,9 @@ def run_cmd(cmd: list, timeout: int = 30) -> str:
         return ""
 
 
-def detect_script_type(filepath: str, content: str) -> str:
+def detect_script_type(filepath: str, content: str, name_hint: str = None) -> str:
     """Detect specific script type."""
-    ext = Path(filepath).suffix.lower()
+    ext = Path(name_hint or filepath).suffix.lower()
     ext_map = {
         ".ps1": "powershell", ".psm1": "powershell", ".psd1": "powershell",
         ".vbs": "vbscript",   ".vbe": "vbscript",

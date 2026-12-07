@@ -136,7 +136,7 @@ class MalwareTriage(
         file_size = len(self.raw_data)
         hashes = calc_hashes(self.sample_path)
         entropy = calc_entropy(self.raw_data)
-        self.file_type = detect_file_type(self.sample_path)
+        self.file_type = detect_file_type(self.sample_path, self.filename)
 
         file_output = run_cmd(["file", "-b", self.sample_path])
         magic_hex = " ".join(f"{b:02x}" for b in self.raw_data[:16])

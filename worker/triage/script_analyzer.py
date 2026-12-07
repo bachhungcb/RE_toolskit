@@ -19,7 +19,7 @@ class ScriptAnalyzerMixin:
         except Exception:
             content = self.raw_data.decode("latin-1", errors="replace")
 
-        stype = detect_script_type(self.sample_path, content)
+        stype = detect_script_type(self.sample_path, content, self.filename)
         self.script_info["script_type"] = stype
         self.script_info["size_lines"] = content.count("\n") + 1
         self.script_info["findings"] = {}
