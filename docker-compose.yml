@@ -1,0 +1,86 @@
+# RE Toolkit: Caddy (TLS + SPA) -> Go API -> Redis queue -> Python triage workers.
+# Sized for a 4 vCPU / 8 GB VPS. Copy .env.example to .env first.
+name: re-toolkit
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  caddy:
+    build: { context: ., dockerfile: deploy/web.Dockerfile }
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on: [api]
+    mem_limit: 256m
+
+  api:
+    <<: *hardening
+    build: ./api
+    user: "10001:10001"
+    environment:
+      APP_SECRET: ${APP_SECRET:?set APP_SECRET in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+      VT_ENABLED: ${VT_ENABLED:-false}
+      REDIS_ADDR: redis:6379
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data
+    networks: [edge, internal]
+    depends_on: [redis]
+    mem_limit: 512m
+    cpus: 1.0
+
+  worker:
+    <<: *hardening
+    build: ./worker
+    user: "10001:10001"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /data
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
+      JOB_TIMEOUT: ${JOB_TIMEOUT:-600}
+      JOB_MEM_MB: ${JOB_MEM_MB:-1536}
+      YARA_RULES: ${YARA_RULES:-}
+      VT_API_KEY: ${VT_API_KEY:-}
+    volumes:
+      - ./data/samples:/data/samples:ro
+      - ./data/results:/data/results
+      - ./rules:/rules:ro
+    tmpfs: ["/tmp:size=512m,noexec,nosuid"]
+    # Internal network only: the worker has NO internet access.
+    networks: [internal]
+    depends_on: [redis]
+    mem_limit: 6g
+    cpus: 3.0
+    pids_limit: 256
+
+  redis:
+    <<: *hardening
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    user: "999:999"
+    networks: [internal]
+    mem_limit: 300m
+
+networks:
+  edge: {}
+  internal:
+    internal: true
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

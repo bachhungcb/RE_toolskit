@@ -1,0 +1,195 @@
+// Command api is the HTTP backend of RE Toolkit: auth (password + TOTP MFA),
+// sample upload, job queueing to the Python triage workers, and result serving.
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+type Config struct {
+	Addr           string
+	DataDir        string
+	RedisAddr      string
+	AppSecret      string
+	MaxUploadBytes int64
+	CookieSecure   bool
+	SessionTTL     time.Duration
+	VTEnabled      bool
+}
+
+type App struct {
+	cfg     Config
+	db      *sql.DB
+	rdb     *redis.Client
+	aead    cipher.AEAD
+	limiter *RateLimiter
+	log     *slog.Logger
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func loadConfig() Config {
+	maxMB, _ := strconv.ParseInt(env("MAX_UPLOAD_MB", "100"), 10, 64)
+	ttlH, _ := strconv.Atoi(env("SESSION_TTL_HOURS", "12"))
+	return Config{
+		Addr:           env("LISTEN_ADDR", ":8080"),
+		DataDir:        env("DATA_DIR", "/data"),
+		RedisAddr:      env("REDIS_ADDR", "redis:6379"),
+		AppSecret:      os.Getenv("APP_SECRET"),
+		MaxUploadBytes: maxMB << 20,
+		CookieSecure:   env("COOKIE_SECURE", "true") == "true",
+		SessionTTL:     time.Duration(ttlH) * time.Hour,
+		VTEnabled:      env("VT_ENABLED", "false") == "true",
+	}
+}
+
+func newApp(cfg Config) (*App, error) {
+	if len(cfg.AppSecret) < 32 {
+		return nil, errors.New("APP_SECRET must be set (at least 32 characters)")
+	}
+	for _, d := range []string{"db", "samples", "results", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, d), 0o750); err != nil {
+			return nil, err
+		}
+	}
+	db, err := openDB(filepath.Join(cfg.DataDir, "db", "app.db"))
+	if err != nil {
+		return nil, err
+	}
+	key := sha256.Sum256([]byte("re-toolkit/totp/" + cfg.AppSecret))
+	block, _ := aes.NewCipher(key[:])
+	aead, _ := cipher.NewGCM(block)
+	return &App{
+		cfg:     cfg,
+		db:      db,
+		rdb:     redis.NewClient(&redis.Options{Addr: cfg.RedisAddr}),
+		aead:    aead,
+		limiter: NewRateLimiter(),
+		log:     slog.New(slog.NewJSONHandler(os.Stdout, nil)),
+	}, nil
+}
+
+func main() {
+	cfg := loadConfig()
+	app, err := newApp(cfg)
+	if err != nil {
+		slog.Error("startup", "err", err)
+		os.Exit(1)
+	}
+	defer app.db.Close()
+
+	if len(os.Args) > 1 {
+		os.Exit(app.runCLI(os.Args[1:]))
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go app.consumeEvents(ctx)
+	go app.requeueUnfinished(ctx)
+	go app.janitor(ctx)
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           app.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: SSE streams are long-lived. Uploads are bounded by MaxBytesReader.
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	app.log.Info("listening", "addr", cfg.Addr)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		app.log.Error("server", "err", err)
+		os.Exit(1)
+	}
+}
+
+func (a *App) routes() http.Handler {
+	mux := http.NewServeMux()
+	auth := func(h http.HandlerFunc) http.Handler { return a.requireAuth(h, true) }
+
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+
+	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
+	mux.Handle("POST /api/auth/mfa", a.requireAuth(a.handleMFAVerify, false))
+	mux.Handle("POST /api/auth/logout", a.requireAuth(a.handleLogout, false))
+	mux.Handle("GET /api/me", a.requireAuth(a.handleMe, false))
+	mux.Handle("POST /api/me/password", auth(a.handleChangePassword))
+	mux.Handle("POST /api/mfa/setup", auth(a.handleMFASetup))
+	mux.Handle("POST /api/mfa/enable", auth(a.handleMFAEnable))
+	mux.Handle("POST /api/mfa/disable", auth(a.handleMFADisable))
+
+	mux.Handle("GET /api/samples", auth(a.handleListSamples))
+	mux.Handle("POST /api/samples", auth(a.handleUpload))
+	mux.Handle("GET /api/samples/{sha}", auth(a.handleGetSample))
+	mux.Handle("DELETE /api/samples/{sha}", auth(a.handleDeleteSample))
+	mux.Handle("POST /api/samples/{sha}/rerun", auth(a.handleRerun))
+	mux.Handle("GET /api/samples/{sha}/events", auth(a.handleEvents))
+	mux.Handle("GET /api/samples/{sha}/report", auth(a.handleReport))
+	mux.Handle("GET /api/samples/{sha}/iocs", auth(a.handleIOCs))
+	mux.Handle("GET /api/samples/{sha}/files", auth(a.handleListFiles))
+	mux.Handle("GET /api/samples/{sha}/files/{name}", auth(a.handleGetFile))
+
+	return a.csrf(mux)
+}
+
+// csrf rejects state-changing requests that lack the custom header. Browsers
+// cannot send custom headers cross-origin without a CORS preflight, which this
+// API never grants; combined with SameSite=Strict cookies this blocks CSRF.
+func (a *App) csrf(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-Requested-With") != "re-toolkit" {
+			httpError(w, http.StatusForbidden, "missing CSRF header")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// janitor removes expired sessions and stale temp uploads.
+func (a *App) janitor(ctx context.Context) {
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _ = a.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, time.Now().Unix())
+			a.limiter.Sweep()
+			tmp := filepath.Join(a.cfg.DataDir, "tmp")
+			if ents, err := os.ReadDir(tmp); err == nil {
+				for _, e := range ents {
+					if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
+						_ = os.Remove(filepath.Join(tmp, e.Name()))
+					}
+				}
+			}
+		}
+	}
+}
