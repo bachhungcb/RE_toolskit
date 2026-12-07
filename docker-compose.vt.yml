@@ -1,0 +1,9 @@
+# Optional overlay: lets the worker reach VirusTotal (and only then the internet).
+#   docker compose -f docker-compose.yml -f docker-compose.vt.yml up -d
+# Also set VT_ENABLED=true and VT_API_KEY in .env.
+services:
+  worker:
+    networks: [internal, egress]
+
+networks:
+  egress: {}

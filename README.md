@@ -1,1 +1,103 @@
 # RE_toolskit
+
+Web nội bộ để triage malware tĩnh: upload mẫu, xem tiến độ phân tích theo thời gian thực, đọc báo cáo Markdown và xuất IOC (`IOCs_<file>.json`). Engine là package Python `triage` (5 phase: định danh, VirusTotal tùy chọn, phân tích tĩnh PE/script/Office/ELF, deep analysis, trích IOC, báo cáo). **Mẫu không bao giờ được thực thi.**
+
+## Kiến trúc
+
+```
+Trình duyệt ──HTTPS/HTTP3──> Caddy ──> Go API ──LPUSH──> Redis ──BRPOP──> Python worker (triage)
+                              │  SPA tĩnh    │ SQLite (WAL)        ▲ log/pubsub    │
+                              │              └─ SSE <──────────────┘               └─ /data/results/<sha256>/
+```
+
+| Thành phần | Công nghệ | Lý do |
+|---|---|---|
+| Reverse proxy | Caddy 2 | HTTPS Let's Encrypt tự động, HTTP/3, nén zstd, header bảo mật, CSP |
+| Frontend | Svelte 5 + Vite (SPA tĩnh) | ~28 KB gzip trang đầu; thư viện Markdown chỉ tải khi mở báo cáo |
+| API | Go (net/http chuẩn) | Binary tĩnh ~15 MB RAM, upload stream thẳng xuống đĩa vừa băm SHA-256/SHA-1/MD5 |
+| DB | SQLite WAL (`modernc.org/sqlite`, không CGO) | Nhúng trong tiến trình, không tốn network round-trip; API là nơi ghi duy nhất |
+| Hàng đợi + live log | Redis 7 (không persist) | Job queue, pub/sub cho SSE |
+| Worker | Python 3.12, fork mỗi job | Module nặng import 1 lần, mỗi job một tiến trình con có giới hạn RAM/thời gian |
+
+**Bảo mật**
+
+- Đăng nhập mật khẩu argon2id + **MFA TOTP** (Google Authenticator, Authy…), seed TOTP mã hóa AES-GCM, chống dùng lại mã, khóa tài khoản sau 5 lần sai, rate limit.
+- Cookie phiên `HttpOnly; Secure; SameSite=Strict`, token xoay vòng sau khi qua MFA, chống CSRF bằng header bắt buộc.
+- Báo cáo chứa chuỗi trích từ malware nên luôn được sanitize (DOMPurify) trước khi render, cộng CSP chặt.
+- Worker chỉ nằm trong mạng Docker `internal` (**không có internet**), filesystem read-only, non-root, `cap_drop: ALL`, giới hạn CPU/RAM/PID, mẫu mount read-only.
+- Mẫu lưu theo SHA-256, quyền `0440`, không bao giờ được phục vụ lại qua web.
+- Nhật ký audit (đăng nhập, upload, xóa…) trong bảng `audit`.
+
+## Triển khai lên VPS (Ubuntu/Debian, 4 vCPU / 8 GB)
+
+1. Trỏ bản ghi DNS A của domain (ví dụ `re.example.com`) về IP VPS.
+2. Trên VPS:
+   ```bash
+   git clone https://github.com/bachhungcb/RE_toolskit.git && cd RE_toolskit
+   bash deploy/setup.sh          # cài Docker nếu chưa có, tạo .env với APP_SECRET ngẫu nhiên
+   nano .env                     # sửa DOMAIN=re.example.com
+   bash deploy/setup.sh          # mở firewall 22/80/443, build và chạy stack
+   docker compose exec api /api user add admin
+   ```
+3. Mở `https://<domain>`, đăng nhập, vào **Cài đặt → Thiết lập MFA** để quét mã QR.
+
+Quản lý người dùng:
+
+```bash
+docker compose exec api /api user list
+docker compose exec api /api user passwd <name>
+docker compose exec api /api user reset-mfa <name>   # khi mất điện thoại
+docker compose exec api /api user delete <name>
+```
+
+Tùy chọn:
+
+- **YARA**: chép rule vào `./rules`, đặt `YARA_RULES=/rules` trong `.env`.
+- **VirusTotal**: đặt `VT_ENABLED=true` và `VT_API_KEY` rồi chạy
+  `docker compose -f docker-compose.yml -f docker-compose.vt.yml up -d` (mở internet cho worker).
+- **Giới hạn IP**: bỏ comment khối `remote_ip` trong `deploy/Caddyfile`.
+
+Sao lưu: thư mục `./data` (DB SQLite ở `data/db/app.db`, mẫu, kết quả). Với SQLite đang chạy, dùng
+`sqlite3 data/db/app.db ".backup backup.db"` hoặc Litestream.
+
+## Chạy thử trên máy (Docker Desktop)
+
+```bash
+cp .env.example .env   # đặt DOMAIN=:80, COOKIE_SECURE=false, APP_SECRET=<chuỗi ≥32 ký tự>
+docker compose up -d --build
+docker compose exec api /api user add admin
+# mở http://localhost
+```
+
+Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` tới `localhost:8080`).
+
+## Cấu trúc
+
+```
+api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
+worker/    Worker Python + package triage (engine phân tích)
+web/       Svelte SPA
+deploy/    Caddyfile, Dockerfile của web, script setup VPS
+docker-compose.yml, docker-compose.vt.yml, .env.example
+```
+
+## API
+
+| Method | Path | Mô tả |
+|---|---|---|
+| POST | `/api/auth/login` | `{username,password}` → `{mfa_required}` |
+| POST | `/api/auth/mfa` | `{code}` hoàn tất đăng nhập MFA |
+| POST | `/api/auth/logout` | |
+| GET | `/api/me` | |
+| POST | `/api/mfa/setup`, `/api/mfa/enable`, `/api/mfa/disable` | Quản lý TOTP |
+| POST | `/api/samples?force=1&vt=1` | Upload multipart field `file` |
+| GET | `/api/samples?q=` | Danh sách / tìm theo hash, tên |
+| GET | `/api/samples/{sha256}` | Metadata + điểm |
+| GET | `/api/samples/{sha256}/events` | SSE log từng phase |
+| GET | `/api/samples/{sha256}/report` | Báo cáo Markdown |
+| GET | `/api/samples/{sha256}/iocs` | IOCs JSON |
+| GET | `/api/samples/{sha256}/files[/{name}]` | Toàn bộ file kết quả |
+| POST | `/api/samples/{sha256}/rerun` | Phân tích lại |
+| DELETE | `/api/samples/{sha256}` | Xóa mẫu + kết quả |
+
+Mọi request không phải GET phải có header `X-Requested-With: re-toolkit`.

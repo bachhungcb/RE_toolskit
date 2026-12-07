@@ -1,0 +1,1 @@
+{"name":"re-toolkit-web","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite","build":"vite build","preview":"vite preview"},"devDependencies":{"@sveltejs/vite-plugin-svelte":"^7.3.3","svelte":"^5.60.2","vite":"^8.4.1"},"dependencies":{"dompurify":"^3.5.1","marked":"^18.4.0"}}
