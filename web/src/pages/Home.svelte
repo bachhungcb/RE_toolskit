@@ -1,6 +1,7 @@
 <script>
   import { api, uploadSample, fmtSize, fmtTime, scoreClass } from '../lib/api.js';
   import { go } from '../lib/router.svelte.js';
+  import MemoryUpload from './MemoryUpload.svelte';
   let { vtEnabled = false } = $props();
 
   let samples = $state([]);
@@ -12,6 +13,8 @@
   let useVT = $state(vtEnabled);
   let force = $state(false);
   let fileInput = $state();
+  let mode = $state(localStorage.getItem('uploadMode') || 'file');
+  $effect(() => localStorage.setItem('uploadMode', mode));
 
   async function load() {
     loading = true;
@@ -62,6 +65,14 @@
 </script>
 
 <div class="stack">
+  <div class="tabs">
+    <button class:active={mode === 'file'} onclick={() => (mode = 'file')}>File mẫu</button>
+    <button class:active={mode === 'memory'} onclick={() => (mode = 'memory')}>Memory dump (Windows)</button>
+  </div>
+
+  {#if mode === 'memory'}
+  <MemoryUpload />
+  {:else}
   <div
     class="drop panel"
     class:dragging
@@ -87,6 +98,7 @@
     <label class="chk"><input type="checkbox" bind:checked={force} /> Phân tích lại nếu đã có</label>
     {#if vtEnabled}<label class="chk"><input type="checkbox" bind:checked={useVT} /> Tra VirusTotal</label>{/if}
   </div>
+  {/if}
 
   {#if error}<div class="err">{error}</div>{/if}
 
@@ -103,7 +115,7 @@
           <tr onclick={() => go(`/sample/${s.sha256}`)} style="cursor:pointer">
             <td>{s.filename}</td>
             <td class="mono"><a href="#/sample/{s.sha256}">{s.sha256.slice(0, 16)}…</a></td>
-            <td>{s.file_type ?? '—'}</td>
+            <td>{#if s.kind === 'memory'}<span class="badge">memory</span>{:else}{s.file_type ?? '—'}{/if}</td>
             <td>{fmtSize(s.size)}</td>
             <td class={scoreClass(s.score)}>{s.score ?? '—'}{s.score != null ? '/10' : ''}</td>
             <td>
@@ -128,5 +140,7 @@
   .bar { height: 6px; background: var(--bg); border-radius: 3px; margin: 10px auto; max-width: 420px; overflow: hidden; }
   .bar div { height: 100%; background: var(--accent); transition: width .1s; }
   .opts { margin-top: 8px; }
+  .tabs { display: flex; gap: 6px; }
+  .tabs button.active { border-color: var(--accent); color: var(--accent); }
   .chk { display: inline-flex; gap: 6px; align-items: center; color: var(--text); font-size: 13px; margin: 0; }
 </style>

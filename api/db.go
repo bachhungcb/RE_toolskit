@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS samples(
 	size        INTEGER NOT NULL,
 	md5         TEXT,
 	sha1        TEXT,
+	kind        TEXT NOT NULL DEFAULT 'file',
 	file_type   TEXT,
 	score       INTEGER,
 	verdict     TEXT,
@@ -73,7 +74,24 @@ func openDB(path string) (*sql.DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
 	}
+	if err := migrate(db); err != nil {
+		return nil, err
+	}
 	return db, nil
+}
+
+// migrate adds columns introduced after the first release.
+func migrate(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('samples') WHERE name='kind'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := db.Exec(`ALTER TABLE samples ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) audit(r *http.Request, userID int64, action, detail string) {

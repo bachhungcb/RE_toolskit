@@ -10,7 +10,10 @@ if ! command -v docker >/dev/null; then
 fi
 
 # Data folders owned by the container user (uid 10001).
-sudo install -d -o 10001 -g 10001 -m 750 data data/db data/samples data/results data/tmp
+sudo install -d -o 10001 -g 10001 -m 750 data data/db data/samples data/results data/tmp data/uploads data/volcache data/symbols
+# Inbox for big memory dumps copied with scp/rsync: writable by everyone, the
+# API (uid 10001) moves files out of it when you import them in the web UI.
+sudo install -d -o 10001 -g 10001 -m 0777 data/inbox
 mkdir -p rules
 
 if [ ! -f .env ]; then

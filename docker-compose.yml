@@ -55,6 +55,8 @@ services:
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
       VT_ENABLED: ${VT_ENABLED:-false}
+      MAX_DUMP_GB: ${MAX_DUMP_GB:-16}
+      KEEP_DUMPS: ${KEEP_DUMPS:-false}
       REDIS_ADDR: redis:6379
       DATA_DIR: /data
     volumes:
@@ -71,9 +73,9 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       DATA_DIR: /data
-      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       JOB_TIMEOUT: ${JOB_TIMEOUT:-600}
-      JOB_MEM_MB: ${JOB_MEM_MB:-1536}
+      JOB_MEM_MB: ${JOB_MEM_MB:-1024}
       # Rules are always read from /rules inside the container (see YARA_RULES_DIR).
       YARA_RULES: /rules
       VT_API_KEY: ${VT_API_KEY:-}
@@ -85,8 +87,36 @@ services:
     # Internal network only: the worker has NO internet access.
     networks: [internal]
     depends_on: [redis]
-    mem_limit: 6g
-    cpus: 3.0
+    mem_limit: 2500m
+    cpus: 2.0
+    pids_limit: 256
+
+  # Windows memory dumps (Volatility 3, offline symbol pack). One job at a time.
+  memworker:
+    <<: *hardening
+    build: { context: ./worker, dockerfile: Dockerfile.mem }
+    user: "10001:10001"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /data
+      MEM_CONCURRENCY: ${MEM_CONCURRENCY:-1}
+      MEM_JOB_TIMEOUT: ${MEM_JOB_TIMEOUT:-7200}
+      VOL_PLUGIN_TIMEOUT: ${VOL_PLUGIN_TIMEOUT:-1800}
+      VOL_SYMBOL_DIRS: /opt/vol/symbols;/symbols-extra
+      VOL_CACHE_DIR: /data/volcache
+    volumes:
+      - ./data/samples:/data/samples:ro
+      - ./data/results:/data/results
+      - ./data/volcache:/data/volcache
+      # Extra ISF symbol files for Windows builds missing from the bundled pack.
+      - ./data/symbols:/symbols-extra:ro
+    tmpfs: ["/tmp:size=1g,nosuid"]
+    networks: [internal]
+    depends_on: [redis]
+    # Leaves room for the file worker, API and OS on an 8 GB VPS; the page cache
+    # used to read the dump is reclaimable and does not need to fit here.
+    mem_limit: 4g
+    cpus: 2.0
     pids_limit: 256
 
   redis:

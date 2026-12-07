@@ -61,6 +61,71 @@ export function uploadSample(file, { force = false, vt = false } = {}, onProgres
   });
 }
 
+// Resumable chunked upload for big files (memory dumps). The upload id is kept
+// in localStorage, so picking the same file again after a network drop or a
+// page reload continues from the last committed chunk.
+export async function uploadChunked(file, { kind = 'memory', force = false } = {}, onProgress, signal) {
+  const key = `upload:${kind}:${file.name}:${file.size}:${file.lastModified}`;
+  let id = localStorage.getItem(key);
+  let offset = 0;
+  let chunk = 32 << 20;
+  if (id) {
+    try {
+      const st = await api(`/api/uploads/${id}`);
+      offset = st.offset;
+      chunk = st.chunk_size;
+    } catch {
+      id = null;
+    }
+  }
+  if (!id) {
+    const r = await api('/api/uploads', { method: 'POST', body: { filename: file.name, size: file.size, kind } });
+    id = r.id;
+    chunk = r.chunk_size;
+    localStorage.setItem(key, id);
+  }
+  const started = performance.now();
+  const startOffset = offset;
+  onProgress?.(offset / file.size, 0);
+
+  while (offset < file.size) {
+    if (signal?.aborted) throw new ApiError(0, 'đã hủy');
+    const end = Math.min(offset + chunk, file.size);
+    let attempt = 0;
+    for (;;) {
+      try {
+        const res = await fetch(`/api/uploads/${id}?offset=${offset}`, {
+          method: 'PUT',
+          headers: { 'X-Requested-With': 're-toolkit', 'Content-Type': 'application/octet-stream' },
+          body: file.slice(offset, end),
+          credentials: 'same-origin',
+          signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          offset = data.offset;
+          break;
+        }
+        if (res.status === 409 && typeof data.offset === 'number') {
+          offset = data.offset; // server knows better: resync
+          break;
+        }
+        if (res.status === 404) localStorage.removeItem(key);
+        if (res.status < 500 && res.status !== 400) throw new ApiError(res.status, data.error || res.statusText);
+        throw new Error(data.error || res.statusText);
+      } catch (e) {
+        if (e instanceof ApiError || signal?.aborted || ++attempt > 6) throw e;
+        await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** attempt)));
+      }
+    }
+    const secs = (performance.now() - started) / 1000;
+    onProgress?.(offset / file.size, secs > 0 ? (offset - startOffset) / secs : 0);
+  }
+  const done = await api(`/api/uploads/${id}/complete`, { method: 'POST', query: force ? { force: '1' } : undefined });
+  localStorage.removeItem(key);
+  return done;
+}
+
 export const fmtSize = (n) => {
   const u = ['B', 'KB', 'MB', 'GB'];
   let i = 0;

@@ -7,6 +7,9 @@
   const mutexes = $derived(iocs.mutexes ?? []);
   const mitre = $derived(iocs.mitre_attck ?? []);
   const scoring = $derived(iocs.scoring);
+  const processes = $derived(iocs.processes ?? []);
+  const services = $derived(iocs.services ?? []);
+  const isMemory = $derived(iocs.sample_info?.file_type === 'memory');
 
   // Plain-text defanged list for pasting into tickets / blocklists.
   function exportDefanged() {
@@ -44,15 +47,50 @@
     <h3>Mạng ({network.length})</h3>
     {#if network.length}
       <table>
-        <thead><tr><th>Loại</th><th>Giá trị (defang)</th><th>Trạng thái</th><th>Độ tin cậy</th></tr></thead>
+        <thead><tr><th>Loại</th><th>Giá trị (defang)</th>{#if isMemory}<th>Port</th><th>Tiến trình</th>{/if}<th>Trạng thái</th><th>Độ tin cậy</th></tr></thead>
         <tbody>
           {#each network as n}
-            <tr><td>{n.type}</td><td class="mono break">{n.defanged ?? n.value}</td><td class="muted">{n.status ?? ''}</td><td>{n.confidence ?? ''}</td></tr>
+            <tr>
+              <td>{n.type}</td><td class="mono break">{n.defanged ?? n.value}</td>
+              {#if isMemory}<td class="mono">{n.port ?? ''}</td><td>{n.process ?? ''}{n.pid != null ? ` (${n.pid})` : ''}</td>{/if}
+              <td class="muted">{n.status ?? n.state ?? ''}</td><td>{n.confidence ?? ''}</td>
+            </tr>
           {/each}
         </tbody>
       </table>
     {:else}<div class="muted">Không có.</div>{/if}
   </section>
+
+  {#if processes.length}
+    <section>
+      <h3>Tiến trình đáng ngờ ({processes.length})</h3>
+      <table>
+        <thead><tr><th>PID</th><th>PPID</th><th>Tên</th><th>Command line</th><th>Lý do</th></tr></thead>
+        <tbody>
+          {#each processes as p}
+            <tr>
+              <td class="mono">{p.pid}</td><td class="mono muted">{p.ppid ?? ''}</td><td>{p.name}</td>
+              <td class="mono break">{p.cmdline ?? ''}</td>
+              <td class="muted">{p.reasons?.join('; ')}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </section>
+  {/if}
+
+  {#if services.length}
+    <section>
+      <h3>Service đáng ngờ ({services.length})</h3>
+      <table>
+        <tbody>
+          {#each services as s}
+            <tr><td>{s.name}</td><td class="muted">{s.state ?? ''}</td><td class="mono break">{s.binary || s.dll || ''}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </section>
+  {/if}
 
   <section>
     <h3>Hệ thống file ({filesystem.length})</h3>
@@ -63,6 +101,7 @@
     {:else}<div class="muted">Không có.</div>{/if}
   </section>
 
+  {#if !isMemory}
   <section>
     <h3>Registry ({registry.length})</h3>
     {#if registry.length}
@@ -75,11 +114,12 @@
       </table>
     {:else}<div class="muted">Không có.</div>{/if}
   </section>
+  {/if}
 
   {#if mutexes.length}
     <section>
       <h3>Mutex ({mutexes.length})</h3>
-      <table><tbody>{#each mutexes as m}<tr><td class="mono">{m.value}</td></tr>{/each}</tbody></table>
+      <table><tbody>{#each mutexes as m}<tr><td class="mono">{m.value}</td><td class="muted">{m.process ? `${m.process} (${m.pid})` : ''}</td></tr>{/each}</tbody></table>
     </section>
   {/if}
 

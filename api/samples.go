@@ -26,6 +26,7 @@ type Sample struct {
 	SHA256     string  `json:"sha256"`
 	Filename   string  `json:"filename"`
 	Size       int64   `json:"size"`
+	Kind       string  `json:"kind"`
 	MD5        *string `json:"md5"`
 	SHA1       *string `json:"sha1"`
 	FileType   *string `json:"file_type"`
@@ -38,11 +39,11 @@ type Sample struct {
 	FinishedAt *int64  `json:"finished_at"`
 }
 
-const sampleCols = `sha256, filename, size, md5, sha1, file_type, score, verdict, status, error, created_at, started_at, finished_at`
+const sampleCols = `sha256, filename, size, kind, md5, sha1, file_type, score, verdict, status, error, created_at, started_at, finished_at`
 
 func scanSample(row interface{ Scan(...any) error }) (*Sample, error) {
 	s := &Sample{}
-	err := row.Scan(&s.SHA256, &s.Filename, &s.Size, &s.MD5, &s.SHA1, &s.FileType, &s.Score, &s.Verdict,
+	err := row.Scan(&s.SHA256, &s.Filename, &s.Size, &s.Kind, &s.MD5, &s.SHA1, &s.FileType, &s.Score, &s.Verdict,
 		&s.Status, &s.Error, &s.CreatedAt, &s.StartedAt, &s.FinishedAt)
 	return s, err
 }
@@ -130,52 +131,77 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		sha := hex.EncodeToString(hs.Sum(nil))
-		md5s, sha1s := hex.EncodeToString(h5.Sum(nil)), hex.EncodeToString(h1.Sum(nil))
-
-		// Samples are stored by hash, read-only, never executable.
-		dst := a.samplePath(sha)
-		if _, err := os.Stat(dst); err == nil {
-			os.Remove(tmp.Name())
-		} else {
-			_ = os.Chmod(tmp.Name(), 0o440)
-			if err := os.Rename(tmp.Name(), dst); err != nil {
-				os.Remove(tmp.Name())
-				httpError(w, http.StatusInternalServerError, "storage error")
-				return
-			}
-		}
-
-		existing, err := scanSample(a.db.QueryRow(`SELECT `+sampleCols+` FROM samples WHERE sha256=?`, sha))
-		if err == nil && !force && existing.Status != "error" {
-			a.audit(r, u.ID, "upload_dedup", sha)
-			writeJSON(w, http.StatusOK, map[string]any{"sample": existing, "cached": true})
-			return
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			httpError(w, http.StatusInternalServerError, "db error")
-			return
-		}
-		_, err = a.db.Exec(`INSERT INTO samples(sha256, filename, size, md5, sha1, status, uploaded_by, created_at)
-			VALUES(?,?,?,?,?,'queued',?,unixepoch())
-			ON CONFLICT(sha256) DO UPDATE SET status='queued', error=NULL, score=NULL, verdict=NULL,
-			started_at=NULL, finished_at=NULL, filename=excluded.filename`,
-			sha, name, n, md5s, sha1s, u.ID)
-		if err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
-			return
-		}
-		if err := a.enqueue(r.Context(), sha, name, useVT); err != nil {
-			_, _ = a.db.Exec(`UPDATE samples SET status='error', error='queue unavailable' WHERE sha256=?`, sha)
-			httpError(w, http.StatusServiceUnavailable, "queue unavailable")
-			return
-		}
-		a.audit(r, u.ID, "upload", sha+" "+name)
-		s, _ := scanSample(a.db.QueryRow(`SELECT `+sampleCols+` FROM samples WHERE sha256=?`, sha))
-		writeJSON(w, http.StatusAccepted, map[string]any{"sample": s, "cached": false})
+		a.registerSample(w, r, newSample{
+			tmpPath: tmp.Name(), name: name, size: n, kind: kindFile,
+			sha256: hex.EncodeToString(hs.Sum(nil)), md5: hex.EncodeToString(h5.Sum(nil)), sha1: hex.EncodeToString(h1.Sum(nil)),
+			force: force, vt: useVT,
+		})
 		return
 	}
 	httpError(w, http.StatusBadRequest, "no file field in form")
+}
+
+const (
+	kindFile   = "file"
+	kindMemory = "memory"
+)
+
+type newSample struct {
+	tmpPath, name, kind string
+	sha256, md5, sha1   string
+	size                int64
+	force, vt           bool
+}
+
+// registerSample moves a fully written upload into the sample store (named by
+// SHA-256, read-only), dedups against earlier analyses and enqueues the job on
+// the queue matching its kind. It always writes the HTTP response.
+func (a *App) registerSample(w http.ResponseWriter, r *http.Request, ns newSample) {
+	u := userFrom(r)
+	sha := ns.sha256
+	dst := a.samplePath(sha)
+	if _, err := os.Stat(dst); err == nil {
+		os.Remove(ns.tmpPath)
+	} else {
+		_ = os.Chmod(ns.tmpPath, 0o440)
+		if err := os.Rename(ns.tmpPath, dst); err != nil {
+			os.Remove(ns.tmpPath)
+			httpError(w, http.StatusInternalServerError, "storage error")
+			return
+		}
+	}
+
+	existing, err := scanSample(a.db.QueryRow(`SELECT `+sampleCols+` FROM samples WHERE sha256=?`, sha))
+	if err == nil && !ns.force && existing.Status != "error" {
+		a.audit(r, u.ID, "upload_dedup", sha)
+		// The memory store only keeps dumps until analysed; drop the new copy.
+		if existing.Kind == kindMemory && existing.Status == "done" && !a.cfg.KeepDumps {
+			_ = os.Remove(dst)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"sample": existing, "cached": true})
+		return
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	_, err = a.db.Exec(`INSERT INTO samples(sha256, filename, size, md5, sha1, kind, status, uploaded_by, created_at)
+		VALUES(?,?,?,?,?,?,'queued',?,unixepoch())
+		ON CONFLICT(sha256) DO UPDATE SET status='queued', error=NULL, score=NULL, verdict=NULL,
+		started_at=NULL, finished_at=NULL, filename=excluded.filename, kind=excluded.kind`,
+		sha, ns.name, ns.size, ns.md5, ns.sha1, ns.kind, u.ID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if err := a.enqueue(r.Context(), sha, ns.name, ns.kind, ns.vt); err != nil {
+		_, _ = a.db.Exec(`UPDATE samples SET status='error', error='queue unavailable' WHERE sha256=?`, sha)
+		httpError(w, http.StatusServiceUnavailable, "queue unavailable")
+		return
+	}
+	a.audit(r, u.ID, "upload_"+ns.kind, sha+" "+ns.name)
+	s, _ := scanSample(a.db.QueryRow(`SELECT `+sampleCols+` FROM samples WHERE sha256=?`, sha))
+	writeJSON(w, http.StatusAccepted, map[string]any{"sample": s, "cached": false})
 }
 
 func (a *App) handleRerun(w http.ResponseWriter, r *http.Request) {
@@ -183,18 +209,22 @@ func (a *App) handleRerun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var name string
-	if err := a.db.QueryRow(`SELECT filename FROM samples WHERE sha256=?`, sha).Scan(&name); err != nil {
+	var name, kind string
+	if err := a.db.QueryRow(`SELECT filename, kind FROM samples WHERE sha256=?`, sha).Scan(&name, &kind); err != nil {
 		httpError(w, http.StatusNotFound, "not found")
 		return
 	}
 	if _, err := os.Stat(a.samplePath(sha)); err != nil {
-		httpError(w, http.StatusGone, "sample file missing")
+		msg := "sample file missing"
+		if kind == kindMemory {
+			msg = "memory dump was deleted after analysis (KEEP_DUMPS=false); upload it again to re-run"
+		}
+		httpError(w, http.StatusGone, msg)
 		return
 	}
 	_, _ = a.db.Exec(`UPDATE samples SET status='queued', error=NULL, score=NULL, verdict=NULL, started_at=NULL, finished_at=NULL WHERE sha256=?`, sha)
 	useVT := a.cfg.VTEnabled && r.URL.Query().Get("vt") != "0"
-	if err := a.enqueue(r.Context(), sha, name, useVT); err != nil {
+	if err := a.enqueue(r.Context(), sha, name, kind, useVT); err != nil {
 		httpError(w, http.StatusServiceUnavailable, "queue unavailable")
 		return
 	}

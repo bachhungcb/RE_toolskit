@@ -30,6 +30,8 @@ type Config struct {
 	CookieSecure   bool
 	SessionTTL     time.Duration
 	VTEnabled      bool
+	MaxDumpBytes   int64
+	KeepDumps      bool
 }
 
 type App struct {
@@ -51,6 +53,7 @@ func env(key, def string) string {
 func loadConfig() Config {
 	maxMB, _ := strconv.ParseInt(env("MAX_UPLOAD_MB", "100"), 10, 64)
 	ttlH, _ := strconv.Atoi(env("SESSION_TTL_HOURS", "12"))
+	dumpGB, _ := strconv.ParseInt(env("MAX_DUMP_GB", "16"), 10, 64)
 	return Config{
 		Addr:           env("LISTEN_ADDR", ":8080"),
 		DataDir:        env("DATA_DIR", "/data"),
@@ -60,6 +63,8 @@ func loadConfig() Config {
 		CookieSecure:   env("COOKIE_SECURE", "true") == "true",
 		SessionTTL:     time.Duration(ttlH) * time.Hour,
 		VTEnabled:      env("VT_ENABLED", "false") == "true",
+		MaxDumpBytes:   dumpGB << 30,
+		KeepDumps:      env("KEEP_DUMPS", "false") == "true",
 	}
 }
 
@@ -67,7 +72,7 @@ func newApp(cfg Config) (*App, error) {
 	if len(cfg.AppSecret) < 32 {
 		return nil, errors.New("APP_SECRET must be set (at least 32 characters)")
 	}
-	for _, d := range []string{"db", "samples", "results", "tmp"} {
+	for _, d := range []string{"db", "samples", "results", "tmp", "uploads", "inbox"} {
 		if err := os.MkdirAll(filepath.Join(cfg.DataDir, d), 0o750); err != nil {
 			return nil, err
 		}
@@ -155,6 +160,16 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /api/samples/{sha}/files", auth(a.handleListFiles))
 	mux.Handle("GET /api/samples/{sha}/files/{name}", auth(a.handleGetFile))
 
+	// Resumable chunked uploads (memory dumps, large files) and server-side inbox.
+	mux.Handle("POST /api/uploads", auth(a.handleUploadInit))
+	mux.Handle("GET /api/uploads/{id}", auth(a.handleUploadStatus))
+	mux.Handle("PUT /api/uploads/{id}", auth(a.handleUploadChunk))
+	mux.Handle("POST /api/uploads/{id}/complete", auth(a.handleUploadComplete))
+	mux.Handle("DELETE /api/uploads/{id}", auth(a.handleUploadAbort))
+	mux.Handle("GET /api/inbox", auth(a.handleInboxList))
+	mux.Handle("POST /api/inbox/import", auth(a.handleInboxImport))
+	mux.Handle("GET /api/limits", auth(a.handleLimits))
+
 	return a.csrf(mux)
 }
 
@@ -182,11 +197,14 @@ func (a *App) janitor(ctx context.Context) {
 		case <-t.C:
 			_, _ = a.db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, time.Now().Unix())
 			a.limiter.Sweep()
-			tmp := filepath.Join(a.cfg.DataDir, "tmp")
-			if ents, err := os.ReadDir(tmp); err == nil {
-				for _, e := range ents {
-					if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > time.Hour {
-						_ = os.Remove(filepath.Join(tmp, e.Name()))
+			// Stale single-shot temp files after 1h, abandoned chunked uploads after 24h.
+			for dir, maxAge := range map[string]time.Duration{"tmp": time.Hour, "uploads": 24 * time.Hour} {
+				p := filepath.Join(a.cfg.DataDir, dir)
+				if ents, err := os.ReadDir(p); err == nil {
+					for _, e := range ents {
+						if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > maxAge {
+							_ = os.Remove(filepath.Join(p, e.Name()))
+						}
 					}
 				}
 			}

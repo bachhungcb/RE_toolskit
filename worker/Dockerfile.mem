@@ -1,0 +1,24 @@
+# Memory-dump worker: Volatility 3 + the official Windows symbol pack baked in,
+# so analysis runs fully offline (the worker has no internet access).
+
+# Separate stage so the ~1 GB download stays cached across code changes.
+FROM alpine:3.20 AS symbols
+ARG VOL_SYMBOLS_URL=https://downloads.volatilityfoundation.org/volatility3/symbols
+RUN apk add --no-cache curl coreutils \
+ && mkdir /symbols && cd /symbols \
+ && curl -fSL --retry 5 --retry-delay 10 -o windows.zip "$VOL_SYMBOLS_URL/windows.zip" \
+ && curl -fsSL --retry 5 -o SHA256SUMS "$VOL_SYMBOLS_URL/SHA256SUMS" \
+ && grep -E '[ */]windows\.zip$' SHA256SUMS | sed 's#[ *]\./# #' | sha256sum -c - \
+ && rm SHA256SUMS
+
+FROM python:3.12-slim
+RUN pip install --no-cache-dir "volatility3>=2.11" "redis>=5.0" "yara-python>=4.5" "capstone>=5.0" pycryptodome
+COPY --from=symbols /symbols/windows.zip /opt/vol/symbols/windows.zip
+
+WORKDIR /app
+COPY common.py mem_main.py ./
+COPY memtriage ./memtriage
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+USER 10001:10001
+CMD ["python", "-u", "mem_main.py"]

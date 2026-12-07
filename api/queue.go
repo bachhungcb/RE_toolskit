@@ -2,21 +2,27 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
 const (
-	queueKey  = "triage:queue"  // API -> worker jobs
-	eventsKey = "triage:events" // worker -> API status changes
+	queueKey    = "triage:queue"  // API -> file worker jobs
+	memQueueKey = "mem:queue"     // API -> memory (Volatility 3) worker jobs
+	eventsKey   = "triage:events" // worker -> API status changes
 )
 
 type job struct {
 	SHA256   string `json:"sha256"`
 	Filename string `json:"filename"`
+	Kind     string `json:"kind"`
+	MD5      string `json:"md5,omitempty"`
+	SHA1     string `json:"sha1,omitempty"`
 	VT       bool   `json:"vt"`
 }
 
@@ -31,11 +37,19 @@ type workerEvent struct {
 	} `json:"summary,omitempty"`
 }
 
-func (a *App) enqueue(ctx context.Context, sha, name string, vt bool) error {
-	b, _ := json.Marshal(job{SHA256: sha, Filename: name, VT: vt})
+func (a *App) enqueue(ctx context.Context, sha, name, kind string, vt bool) error {
+	j := job{SHA256: sha, Filename: name, Kind: kind, VT: vt}
+	var md5s, sha1s sql.NullString
+	_ = a.db.QueryRow(`SELECT md5, sha1 FROM samples WHERE sha256=?`, sha).Scan(&md5s, &sha1s)
+	j.MD5, j.SHA1 = md5s.String, sha1s.String
+	b, _ := json.Marshal(j)
+	key := queueKey
+	if kind == kindMemory {
+		key = memQueueKey
+	}
 	pipe := a.rdb.TxPipeline()
 	pipe.Del(ctx, "log:"+sha)
-	pipe.LPush(ctx, queueKey, b)
+	pipe.LPush(ctx, key, b)
 	_, err := pipe.Exec(ctx)
 	return err
 }
@@ -74,6 +88,15 @@ func (a *App) consumeEvents(ctx context.Context) {
 		default:
 			continue
 		}
+		// Memory dumps are huge: delete them once analysed unless KEEP_DUMPS=true.
+		if ev.Status == "done" && !a.cfg.KeepDumps {
+			var kind string
+			if a.db.QueryRow(`SELECT kind FROM samples WHERE sha256=?`, ev.SHA256).Scan(&kind) == nil && kind == kindMemory {
+				if err := os.Remove(a.samplePath(ev.SHA256)); err == nil {
+					a.log.Info("deleted analysed memory dump", "sha256", ev.SHA256)
+				}
+			}
+		}
 		if ev.Status != "running" {
 			b, _ := json.Marshal(map[string]string{"type": "done", "status": ev.Status})
 			_ = a.rdb.Publish(ctx, "chan:"+ev.SHA256, b).Err()
@@ -90,25 +113,31 @@ func (a *App) requeueUnfinished(ctx context.Context) {
 		}
 		time.Sleep(time.Second)
 	}
-	if n, _ := a.rdb.LLen(ctx, queueKey).Result(); n > 0 {
+	n1, _ := a.rdb.LLen(ctx, queueKey).Result()
+	n2, _ := a.rdb.LLen(ctx, memQueueKey).Result()
+	if n1+n2 > 0 {
 		return // queue survived; nothing lost
 	}
-	rows, err := a.db.Query(`SELECT sha256, filename FROM samples WHERE status IN ('queued','running')`)
+	rows, err := a.db.Query(`SELECT sha256, filename, kind FROM samples WHERE status IN ('queued','running')`)
 	if err != nil {
 		return
 	}
-	type pending struct{ sha, name string }
+	type pending struct{ sha, name, kind string }
 	var list []pending
 	for rows.Next() {
 		var p pending
-		if rows.Scan(&p.sha, &p.name) == nil {
+		if rows.Scan(&p.sha, &p.name, &p.kind) == nil {
 			list = append(list, p)
 		}
 	}
 	rows.Close()
 	for _, p := range list {
+		if _, err := os.Stat(a.samplePath(p.sha)); err != nil {
+			_, _ = a.db.Exec(`UPDATE samples SET status='error', error='sample file missing after restart' WHERE sha256=?`, p.sha)
+			continue
+		}
 		_, _ = a.db.Exec(`UPDATE samples SET status='queued', started_at=NULL WHERE sha256=?`, p.sha)
-		_ = a.enqueue(ctx, p.sha, p.name, a.cfg.VTEnabled)
+		_ = a.enqueue(ctx, p.sha, p.name, p.kind, a.cfg.VTEnabled)
 	}
 	if len(list) > 0 {
 		a.log.Info("requeued unfinished jobs", "count", len(list))

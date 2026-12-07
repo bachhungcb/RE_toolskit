@@ -77,6 +77,18 @@ Tùy chọn:
 Sao lưu: thư mục `./data` (DB SQLite ở `data/db/app.db`, mẫu, kết quả). Với SQLite đang chạy, dùng
 `sqlite3 data/db/app.db ".backup backup.db"` hoặc Litestream.
 
+## Phân tích memory dump Windows (Volatility 3)
+
+Trên trang chủ chọn tab **Memory dump (Windows)**. Worker riêng `memworker` chạy Volatility 3 hoàn toàn offline, mỗi lần 1 dump (container giới hạn 4 GB RAM, 2 CPU), các plugin: `windows.info`, `pslist`, `psscan`, `pstree`, `cmdline`, `malfind`, `dlllist`, `netscan`, `svcscan`, `handles` (chỉ cho tiến trình bị gắn cờ). Kết quả vẫn là `malware_report_<file>.md` + `IOCs_<file>.json` (thêm `processes`, `services`), và JSON thô của từng plugin `vol_<plugin>.json`.
+
+- **Đưa dump lên**: upload trên web theo từng phần 32 MB, có thể tải tiếp sau khi mất mạng (chọn lại đúng file). Dump rất lớn thì chép thẳng lên VPS rồi bấm **Phân tích** trong mục Inbox:
+  ```bash
+  scp memory.raw user@vps:/đường/dẫn/RE_toolskit/data/inbox/
+  ```
+- **Symbol**: gói `windows.zip` chính thức của Volatility được tải và kiểm SHA-256 lúc build image (~1 GB, chỉ tải lần đầu nhờ cache layer). Nếu dump thuộc bản Windows mới chưa có trong gói, `windows.info` sẽ báo lỗi; tạo file ISF cho đúng PDB bằng `volatility3/framework/symbols/windows/pdbconv.py` trên máy có internet rồi chép vào `data/symbols/windows/` (thư mục này được mount vào worker ở `/symbols-extra`).
+- **Dung lượng**: mặc định xóa dump sau khi phân tích xong (`KEEP_DUMPS=false`), chỉ giữ kết quả; muốn phân tích lại phải upload lại. API từ chối upload nếu ổ đĩa còn dưới 2 GB sau khi nhận file. Upload dở dang bị dọn sau 24 giờ.
+- Biến cấu hình: `MAX_DUMP_GB`, `KEEP_DUMPS`, `MEM_CONCURRENCY`, `MEM_JOB_TIMEOUT`, `VOL_PLUGIN_TIMEOUT` (xem `.env.example`).
+
 ## Chạy thử trên máy (Docker Desktop)
 
 ```bash
@@ -92,7 +104,7 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 
 ```
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
-worker/    Worker Python + package triage (engine phân tích)
+worker/    Worker Python: triage (file mẫu) và memtriage (memory dump, Volatility 3)
 web/       Svelte SPA
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
 docker-compose.yml, docker-compose.vt.yml, .env.example
@@ -116,5 +128,11 @@ docker-compose.yml, docker-compose.vt.yml, .env.example
 | GET | `/api/samples/{sha256}/files[/{name}]` | Toàn bộ file kết quả |
 | POST | `/api/samples/{sha256}/rerun` | Phân tích lại |
 | DELETE | `/api/samples/{sha256}` | Xóa mẫu + kết quả |
+| POST | `/api/uploads` | `{filename,size,kind}` → `{id,chunk_size}` bắt đầu upload theo phần |
+| GET / PUT / DELETE | `/api/uploads/{id}` (`PUT ?offset=N`) | Trạng thái / gửi một phần / hủy |
+| POST | `/api/uploads/{id}/complete?force=1` | Ghép xong, đưa vào hàng đợi |
+| GET | `/api/inbox` | File đang có trong `data/inbox` |
+| POST | `/api/inbox/import` | `{name,kind:"memory",force}` |
+| GET | `/api/limits` | Giới hạn kích thước, dung lượng trống |
 
 Mọi request không phải GET phải có header `X-Requested-With: re-toolkit`.

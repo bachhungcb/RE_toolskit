@@ -89,6 +89,6 @@ jobs:
             done
             docker compose ps
 
-            # Cleanup dangling images and old build cache.
+            # Cleanup dangling images. Build cache is kept on purpose: it holds the
+            # ~1 GB Volatility symbol pack, which would otherwise be re-downloaded.
             docker image prune -f
-            docker builder prune -f --filter "until=168h"
