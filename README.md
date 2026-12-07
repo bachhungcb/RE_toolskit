@@ -69,9 +69,8 @@ docker compose exec api /api user delete <name>
 
 Tùy chọn:
 
-- **YARA**: chép rule vào `./rules`, đặt `YARA_RULES=/rules` trong `.env`.
-- **VirusTotal**: đặt `VT_ENABLED=true` và `VT_API_KEY` rồi chạy
-  `docker compose -f docker-compose.yml -f docker-compose.vt.yml up -d` (mở internet cho worker).
+- **YARA**: chép rule (`.yar`/`.yara`, có thể nằm trong thư mục con) vào `./rules`, hoặc đặt `YARA_RULES_DIR=/đường/dẫn/trên/VPS` trong `.env`. Thư mục đó được mount vào worker tại `/rules`; rule được compile một lần lúc worker khởi động. Tránh để trong `/root` vì worker chạy bằng uid 10001.
+- **VirusTotal**: trong `.env` đặt `VT_ENABLED=true`, `VT_API_KEY=<key>` và `COMPOSE_FILE=docker-compose.yml:docker-compose.vt.yml` (mở internet cho worker; `docker compose` và workflow deploy tự đọc dòng này). Khi bật, mọi mẫu đều được tra VT; bỏ tick "Tra VirusTotal" lúc upload nếu không muốn gửi hash.
 - **Giới hạn IP**: bỏ comment `allow`/`deny` trong `deploy/nginx/templates/default.conf.template`.
 - **Email Let's Encrypt**: đặt `LETSENCRYPT_EMAIL` để nhận cảnh báo hết hạn. `LETSENCRYPT_STAGING=1` khi cần thử mà không đụng giới hạn rate của Let's Encrypt.
 

@@ -39,7 +39,7 @@ export function uploadSample(file, { force = false, vt = false } = {}, onProgres
     const xhr = new XMLHttpRequest();
     const q = new URLSearchParams();
     if (force) q.set('force', '1');
-    if (vt) q.set('vt', '1');
+    if (!vt) q.set('vt', '0');
     xhr.open('POST', `/api/samples?${q}`);
     xhr.setRequestHeader('X-Requested-With', 're-toolkit');
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);

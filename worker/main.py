@@ -39,6 +39,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 # Pre-import the engine and its optional libraries before forking.
 from triage.core import MalwareTriage  # noqa: E402
+from triage.deep_analyzer import load_yara_rules  # noqa: E402
 
 
 class RedisLog(io.TextIOBase):
@@ -95,7 +96,7 @@ def run_job(job):
         t = MalwareTriage(
             sample_path=sample,
             output_dir=outdir,
-            yara_rules_path=YARA_RULES or None,
+            yara_rules_path=YARA_RULES if load_yara_rules(YARA_RULES) else None,
             vt_api_key=VT_API_KEY if job.get("vt") else "",
         )
         if not job.get("vt"):
@@ -156,6 +157,9 @@ def main():
 
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
+    if YARA_RULES:
+        # Compile once here; forked jobs inherit the compiled rules.
+        print(f"YARA: {len(load_yara_rules(YARA_RULES))} rule file(s) loaded from {YARA_RULES}", flush=True)
     print(f"worker ready: concurrency={CONCURRENCY} timeout={JOB_TIMEOUT}s mem={JOB_MEM_MB}MB", flush=True)
 
     while not (stopping and not running):

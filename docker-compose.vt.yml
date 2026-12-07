@@ -1,5 +1,5 @@
 # Optional overlay: lets the worker reach VirusTotal (and only then the internet).
-#   docker compose -f docker-compose.yml -f docker-compose.vt.yml up -d
+# Enable it in .env with: COMPOSE_FILE=docker-compose.yml:docker-compose.vt.yml
 # Also set VT_ENABLED=true and VT_API_KEY in .env.
 services:
   worker:

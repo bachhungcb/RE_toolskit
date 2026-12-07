@@ -94,7 +94,8 @@ func (a *App) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	force := r.URL.Query().Get("force") == "1"
-	useVT := r.URL.Query().Get("vt") == "1" && a.cfg.VTEnabled
+	// VirusTotal is on for every job when configured, unless the request opts out with vt=0.
+	useVT := a.cfg.VTEnabled && r.URL.Query().Get("vt") != "0"
 
 	for {
 		part, err := mr.NextPart()
@@ -192,7 +193,7 @@ func (a *App) handleRerun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = a.db.Exec(`UPDATE samples SET status='queued', error=NULL, score=NULL, verdict=NULL, started_at=NULL, finished_at=NULL WHERE sha256=?`, sha)
-	useVT := r.URL.Query().Get("vt") == "1" && a.cfg.VTEnabled
+	useVT := a.cfg.VTEnabled && r.URL.Query().Get("vt") != "0"
 	if err := a.enqueue(r.Context(), sha, name, useVT); err != nil {
 		httpError(w, http.StatusServiceUnavailable, "queue unavailable")
 		return

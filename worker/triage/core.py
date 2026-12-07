@@ -185,7 +185,7 @@ class MalwareTriage(
         print(f"{'─'*60}")
 
         if not self.vt_api_key:
-            print(f"\n  ⚠ No VT API key — skipping (use --vt-api-key or VT_API_KEY env)")
+            print(f"\n  ℹ VirusTotal lookup off for this job (not configured or not requested) — skipping")
             return
 
         sha256 = self.file_info.get("sha256", "")

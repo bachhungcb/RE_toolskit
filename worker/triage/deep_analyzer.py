@@ -28,6 +28,44 @@ try:
 except ImportError:
     pass
 
+# Compiled rules are cached per path: the web worker compiles them once before
+# forking, so each job reuses them instead of recompiling every file.
+_YARA_CACHE = {}
+
+
+def load_yara_rules(path):
+    """Return [(file_name, compiled_rules)] for a rule file or a directory
+    (searched recursively). Unreadable paths and broken rule files are
+    reported and skipped instead of crashing the analysis."""
+    if not HAS_YARA or not path:
+        return []
+    if path in _YARA_CACHE:
+        return _YARA_CACHE[path]
+
+    compiled = []
+    try:
+        root = Path(path)
+        if root.is_dir():
+            files = sorted(p for p in root.rglob("*")
+                           if p.is_file() and p.suffix.lower() in (".yar", ".yara"))
+        elif root.is_file():
+            files = [root]
+        else:
+            print(f"  [!] YARA rules path not found: {path}")
+            files = []
+    except OSError as e:
+        print(f"  [!] Cannot read YARA rules path {path}: {e}")
+        files = []
+
+    for rf in files:
+        try:
+            compiled.append((rf.name, yara.compile(filepath=str(rf))))
+        except (yara.Error, OSError) as e:
+            print(f"  [!] Skipping YARA file {rf.name}: {e}")
+
+    _YARA_CACHE[path] = compiled
+    return compiled
+
 
 class DeepAnalyzerMixin:
     """Phase 3 deep analysis methods mixed into MalwareTriage."""
@@ -103,33 +141,27 @@ class DeepAnalyzerMixin:
         print(f"  YARA SCAN")
         print(f"  {'─'*50}")
 
-        rules_path = Path(self.yara_rules_path)
-        if not rules_path.exists():
-            print(f"  [!] YARA rules path not found: {self.yara_rules_path}")
+        compiled = load_yara_rules(self.yara_rules_path)
+        if not compiled:
+            print(f"  [!] No usable YARA rules at {self.yara_rules_path} — skipping")
             return
+        print(f"  Rule files: {len(compiled)}")
 
-        rule_files = []
-        if rules_path.is_dir():
-            rule_files = list(rules_path.glob("*.yar")) + list(rules_path.glob("*.yara"))
-        else:
-            rule_files = [rules_path]
-
-        for rf in rule_files:
+        for name, rules in compiled:
             try:
-                rules = yara.compile(filepath=str(rf))
-                matches = rules.match(self.sample_path)
+                matches = rules.match(self.sample_path, timeout=60)
                 for match in matches:
                     self.yara_matches.append({
                         "rule": match.rule,
-                        "source": rf.name,
+                        "source": name,
                         "tags": list(match.tags),
                         "meta": dict(match.meta) if match.meta else {},
                     })
-                    print(f"  🔴 MATCH: {match.rule} ({rf.name})")
+                    print(f"  🔴 MATCH: {match.rule} ({name})")
                     if match.tags:
                         print(f"       Tags: {', '.join(match.tags)}")
             except yara.Error as e:
-                print(f"  [!] YARA error ({rf.name}): {e}")
+                print(f"  [!] YARA error ({name}): {e}")
 
         if self.yara_matches:
             self._add_suspicion(3, f"{len(self.yara_matches)} YARA rule(s) matched")

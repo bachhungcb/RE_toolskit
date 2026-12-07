@@ -9,7 +9,7 @@
   let error = $state('');
   let dragging = $state(false);
   let uploading = $state(null); // {name, progress}
-  let useVT = $state(false);
+  let useVT = $state(vtEnabled);
   let force = $state(false);
   let fileInput = $state();
 

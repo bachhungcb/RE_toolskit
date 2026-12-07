@@ -74,12 +74,13 @@ services:
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
       JOB_TIMEOUT: ${JOB_TIMEOUT:-600}
       JOB_MEM_MB: ${JOB_MEM_MB:-1536}
-      YARA_RULES: ${YARA_RULES:-}
+      # Rules are always read from /rules inside the container (see YARA_RULES_DIR).
+      YARA_RULES: /rules
       VT_API_KEY: ${VT_API_KEY:-}
     volumes:
       - ./data/samples:/data/samples:ro
       - ./data/results:/data/results
-      - ./rules:/rules:ro
+      - ${YARA_RULES_DIR:-./rules}:/rules:ro
     tmpfs: ["/tmp:size=512m,noexec,nosuid"]
     # Internal network only: the worker has NO internet access.
     networks: [internal]

@@ -108,7 +108,7 @@ func (a *App) requeueUnfinished(ctx context.Context) {
 	rows.Close()
 	for _, p := range list {
 		_, _ = a.db.Exec(`UPDATE samples SET status='queued', started_at=NULL WHERE sha256=?`, p.sha)
-		_ = a.enqueue(ctx, p.sha, p.name, false)
+		_ = a.enqueue(ctx, p.sha, p.name, a.cfg.VTEnabled)
 	}
 	if len(list) > 0 {
 		a.log.Info("requeued unfinished jobs", "count", len(list))
