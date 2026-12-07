@@ -98,7 +98,7 @@ func readJSON(r *http.Request, v any) error {
 	return dec.Decode(v)
 }
 
-// clientIP trusts X-Forwarded-For only from the reverse proxy (Caddy), which
+// clientIP trusts X-Forwarded-For only from the reverse proxy (nginx), which
 // overwrites it; the API port is not published outside the Docker network.
 func clientIP(r *http.Request) string {
 	if ip := r.Header.Get("X-Forwarded-For"); ip != "" {

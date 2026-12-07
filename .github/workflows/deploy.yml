@@ -79,7 +79,7 @@ jobs:
             # Wait until the API answers through the internal network (max ~60s).
             echo "Waiting for API..."
             for i in $(seq 1 30); do
-              if docker compose exec -T caddy wget -qO- http://api:8080/api/health >/dev/null 2>&1; then
+              if docker compose exec -T nginx wget -qO- http://api:8080/api/health >/dev/null 2>&1; then
                 echo "API healthy"; break
               fi
               if [ "$i" = 30 ]; then

@@ -1,4 +1,4 @@
-# RE Toolkit: Caddy (TLS + SPA) -> Go API -> Redis queue -> Python triage workers.
+# RE Toolkit: nginx (TLS + SPA) -> Go API -> Redis queue -> Python triage workers.
 # Sized for a 4 vCPU / 8 GB VPS. Copy .env.example to .env first.
 name: re-toolkit
 
@@ -7,23 +7,43 @@ x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   restart: unless-stopped
-  logging:
+  logging: &logging
     driver: json-file
     options: { max-size: "10m", max-file: "3" }
 
 services:
-  caddy:
+  nginx:
     build: { context: ., dockerfile: deploy/web.Dockerfile }
     restart: unless-stopped
-    ports: ["80:80", "443:443", "443:443/udp"]
+    ports: ["80:80", "443:443"]
     environment:
-      DOMAIN: ${DOMAIN}
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      NGINX_ENVSUBST_FILTER: "^DOMAIN$"
     volumes:
-      - caddy_data:/data
-      - caddy_config:/config
+      - letsencrypt:/etc/letsencrypt
+      - certbot_www:/var/www/certbot:ro
     networks: [edge]
     depends_on: [api]
     mem_limit: 256m
+    logging: *logging
+
+  # Issues/renews the Let's Encrypt certificate; nginx reloads on change.
+  certbot:
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/run.sh"]
+    environment:
+      DOMAIN: ${DOMAIN}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-}
+      LETSENCRYPT_STAGING: ${LETSENCRYPT_STAGING:-0}
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+      - ./deploy/certbot/run.sh:/run.sh:ro
+    networks: [edge]
+    depends_on: [nginx]
+    mem_limit: 128m
+    logging: *logging
 
   api:
     <<: *hardening
@@ -82,5 +102,5 @@ networks:
     internal: true
 
 volumes:
-  caddy_data: {}
-  caddy_config: {}
+  letsencrypt: {}
+  certbot_www: {}
