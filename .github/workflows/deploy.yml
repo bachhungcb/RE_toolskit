@@ -1,0 +1,94 @@
+name: Deploy to Server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Never run two deploys at once; a newer push waits for the running one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  # Fail fast in CI before touching the server.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: api/go.mod
+          cache-dependency-path: api/go.sum
+      - name: Go vet + build
+        working-directory: api
+        run: |
+          go vet ./...
+          CGO_ENABLED=0 go build -o /dev/null .
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Web build
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python syntax check
+        run: python -m compileall -q worker
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to server via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          envs: DEPLOY_SHA
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+
+            # Code and .env live together; .env and ./data are gitignored and never touched here.
+            git config --global --add safe.directory "${{ secrets.CODE_DIR }}"
+            cd "${{ secrets.CODE_DIR }}"
+            test -f .env || { echo "Missing .env in CODE_DIR (run deploy/setup.sh once)"; exit 1; }
+
+            # Check out exactly the commit that triggered this run.
+            git fetch --quiet origin main
+            git reset --hard "$DEPLOY_SHA"
+
+            # Build new images while the old containers keep serving,
+            # then recreate only the services whose image changed.
+            docker compose build --pull
+            docker compose up -d --remove-orphans
+
+            # Wait until the API answers through the internal network (max ~60s).
+            echo "Waiting for API..."
+            for i in $(seq 1 30); do
+              if docker compose exec -T caddy wget -qO- http://api:8080/api/health >/dev/null 2>&1; then
+                echo "API healthy"; break
+              fi
+              if [ "$i" = 30 ]; then
+                echo "API did not become healthy"; docker compose ps; docker compose logs --tail 50 api worker; exit 1
+              fi
+              sleep 2
+            done
+            docker compose ps
+
+            # Cleanup dangling images and old build cache.
+            docker image prune -f
+            docker builder prune -f --filter "until=168h"

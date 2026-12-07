@@ -41,6 +41,22 @@ Trình duyệt ──HTTPS/HTTP3──> Caddy ──> Go API ──LPUSH──> 
    ```
 3. Mở `https://<domain>`, đăng nhập, vào **Cài đặt → Thiết lập MFA** để quét mã QR.
 
+### Tự động deploy bằng GitHub Actions
+
+`.github/workflows/deploy.yml` chạy khi push vào `main` (hoặc bấm Run workflow): job `check` build thử Go, web, Python; nếu qua thì SSH vào VPS, checkout đúng commit, build image mới trong lúc bản cũ vẫn chạy, rồi `docker compose up -d` chỉ thay container có thay đổi và chờ `/api/health` trả lời.
+
+Thêm các secret trong **Settings → Secrets and variables → Actions**:
+
+| Secret | Ví dụ |
+|---|---|
+| `SERVER_HOST` | IP hoặc hostname VPS |
+| `SERVER_USER` | user SSH (thuộc nhóm `docker`) |
+| `SSH_PRIVATE_KEY` | private key dành riêng cho deploy |
+| `SERVER_PORT` | tùy chọn, mặc định 22 |
+| `CODE_DIR` | thư mục repo trên VPS, ví dụ `/opt/RE_toolskit` |
+
+Làm `deploy/setup.sh` một lần trên VPS trước (tạo `.env`, `./data`). `.env` và `./data` không nằm trong git nên deploy không đụng tới.
+
 Quản lý người dùng:
 
 ```bash
