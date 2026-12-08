@@ -89,6 +89,22 @@ export interface ProcessIoc {
   cmdline: string | null;
   create_time?: string | null;
   reasons?: string[];
+  /** Memory dumps: image path (dlllist) and matching FILE_OBJECTs (filescan). */
+  image_path?: string | null;
+  file_objects?: { offset: string; path: string }[];
+  hashes?: FileHash[];
+}
+
+/** Hash of a file recovered from memory (pslist --dump / dumpfiles). */
+export interface FileHash {
+  pid?: number;
+  process?: string;
+  source: string;
+  path: string | null;
+  size: number;
+  md5: string;
+  sha1: string;
+  sha256: string;
 }
 
 export interface ServiceIoc {
@@ -143,6 +159,7 @@ export interface Iocs {
   registry?: RegistryIoc[];
   mutexes?: MutexIoc[];
   processes?: ProcessIoc[];
+  hashes?: FileHash[];
   services?: ServiceIoc[];
   mitre_attck?: MitreTechnique[];
   alerts?: ToolAlert[];

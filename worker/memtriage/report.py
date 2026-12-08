@@ -101,7 +101,29 @@ def write_reports(t, sha256, md5, sha1, size):
         L.append("None.")
     L.append("")
 
-    L += ["## 5. Network (public endpoints)", ""]
+    L += ["## 5. Files and hashes of flagged processes", "",
+          "Image path from `dlllist`, matched against `filescan` (FILE_OBJECTs still in memory). "
+          "Hashes come from what memory holds: the image as mapped in the process (`pslist --dump`, "
+          "rebuilt from memory pages, so it rarely matches the file on disk) and the OS file cache "
+          "(`dumpfiles`; a complete DataSectionObject usually matches the original file).", ""]
+    if t.proc_files:
+        L += ["| PID | Process | Image path | FILE_OBJECT (filescan) |", "|---|---|---|---|"]
+        for pid, f in t.proc_files.items():
+            objs = "<br>".join(f"`{o['offset']}` {_md(o['path'])}" for o in f["file_objects"]) or "not found"
+            L.append(f"| {pid} | {_md(t._pname(pid))} | `{_md(f['image_path'] or '?')}` | {objs} |")
+        hashes = [(pid, h) for pid, f in t.proc_files.items() for h in f["hashes"]]
+        L.append("")
+        if hashes:
+            L += ["| PID | Source | Size | MD5 | SHA-1 | SHA-256 |", "|---|---|---|---|---|---|"]
+            for pid, h in hashes:
+                L.append(f"| {pid} | {_md(h['source'])} | {h['size']:,} | `{h['md5']}` | `{h['sha1']}` | `{h['sha256']}` |")
+        else:
+            L.append("No file content of these processes was resident in memory, so nothing could be hashed.")
+    else:
+        L.append("No flagged process to inspect.")
+    L.append("")
+
+    L += ["## 6. Network (public endpoints)", ""]
     net = [n for n in t.network if n.get("port") is not None]
     if net:
         L += ["| Proto | Local | Remote | State | PID | Process |", "|---|---|---|---|---|---|"]
@@ -112,7 +134,7 @@ def write_reports(t, sha256, md5, sha1, size):
         L.append("No connection to a public address in netscan output.")
     L.append("")
 
-    L += ["## 6. Injected / suspicious memory (malfind)", ""]
+    L += ["## 7. Injected / suspicious memory (malfind)", ""]
     if t.malfind_rows:
         L += ["| PID | Process | Start | Protection | First bytes |", "|---|---|---|---|---|"]
         for r in t.malfind_rows[:60]:
@@ -125,7 +147,7 @@ def write_reports(t, sha256, md5, sha1, size):
         L.append("No malfind hits.")
     L.append("")
 
-    L += ["## 7. Services, files and mutexes", ""]
+    L += ["## 8. Services, files and mutexes", ""]
     if t.services:
         L += ["**Suspicious services**", "", "| Name | State | Binary / DLL |", "|---|---|---|"]
         for s in t.services:
@@ -142,7 +164,7 @@ def write_reports(t, sha256, md5, sha1, size):
     if not (t.services or t.suspicious_paths or t.mutexes):
         L += ["None.", ""]
 
-    L += ["## 8. MITRE ATT&CK", ""]
+    L += ["## 9. MITRE ATT&CK", ""]
     if mitre:
         L += ["| ID | Technique | Evidence |", "|---|---|---|"]
         L += [f"| {m['technique_id']} | {m['technique_name']} | {_md(m['evidence'])} |" for m in mitre.values()]
@@ -150,7 +172,7 @@ def write_reports(t, sha256, md5, sha1, size):
         L.append("None mapped.")
     L.append("")
 
-    L += ["## 9. Plugins run", "", "| Plugin | Result |", "|---|---|"]
+    L += ["## 10. Plugins run", "", "| Plugin | Result |", "|---|---|"]
     L += [f"| {k} | {_md(v)} |" for k, v in t.plugin_status.items()]
     L += ["", "Raw plugin output is available as `vol_<plugin>.json` in the result files.", ""]
 
@@ -175,7 +197,12 @@ def write_reports(t, sha256, md5, sha1, size):
             "pid": pid, "ppid": p.get("ppid"), "name": p.get("name"), "cmdline": t.cmdlines.get(pid),
             "create_time": p.get("create"),
             "reasons": [f["title"] for f in t.findings if f["pid"] == pid],
+            **({"image_path": t.proc_files[pid]["image_path"],
+                "file_objects": t.proc_files[pid]["file_objects"],
+                "hashes": t.proc_files[pid]["hashes"]} if pid in t.proc_files else {}),
         })
+    file_hashes = [{"pid": pid, "process": t._pname(pid), **h}
+                   for pid, f in t.proc_files.items() for h in f["hashes"]]
     iocs = {
         "analysis": "memory forensics (Volatility 3); static, no execution",
         "tool": f"memtriage v{VERSION}",
@@ -186,6 +213,7 @@ def write_reports(t, sha256, md5, sha1, size):
         "suspicion_score": t.score, "verdict": t.verdict(),
         "network": network,
         "processes": processes,
+        "hashes": file_hashes,
         "filesystem": [{"path": p["path"], "behavior": p["behavior"], "confidence": "medium memory"}
                        for p in t.suspicious_paths],
         "registry": [],

@@ -6,6 +6,7 @@ import type { Iocs } from '@/lib/types';
 import {
   alertColumns,
   fileColumns,
+  hashColumns,
   mitreColumns,
   mutexColumns,
   networkColumns,
@@ -37,6 +38,7 @@ export function IocView({ iocs, sha }: { iocs: Iocs; sha: string }) {
         section({ key: 'alerts', title: 'Cảnh báo từ tool ngoài', rows: iocs.alerts, columns: alertColumns }),
         section({ key: 'network', title: 'Mạng', rows: iocs.network, columns: networkColumns }),
         section({ key: 'processes', title: 'Tiến trình đáng ngờ', rows: iocs.processes, columns: processColumns }),
+        section({ key: 'hashes', title: 'Hash file tiến trình', rows: iocs.hashes, columns: hashColumns }),
         section({ key: 'services', title: 'Service', rows: iocs.services, columns: serviceColumns }),
         section({ key: 'filesystem', title: 'File system', rows: iocs.filesystem, columns: fileColumns }),
         section({ key: 'registry', title: 'Registry', rows: iocs.registry, columns: registryColumns }),

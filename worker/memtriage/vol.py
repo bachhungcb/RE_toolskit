@@ -34,12 +34,17 @@ def flatten(rows):
     return out
 
 
-def run_plugin(dump, plugin, outdir, extra_args=(), timeout=PLUGIN_TIMEOUT):
-    """Run one plugin, save its JSON to <outdir>/vol_<plugin>.json and return the rows."""
+def run_plugin(dump, plugin, outdir, extra_args=(), timeout=PLUGIN_TIMEOUT, out_name=None, files_dir=None):
+    """Run one plugin, save its JSON to <outdir>/vol_<plugin>.json and return the rows.
+
+    out_name overrides the JSON file name (same plugin run twice); files_dir is
+    where plugins that extract files (--dump, dumpfiles) write them.
+    """
     os.makedirs(os.path.join(WRITABLE_SYMBOLS, "windows"), exist_ok=True)
-    out_path = os.path.join(outdir, f"vol_{plugin}.json")
+    out_path = os.path.join(outdir, out_name or f"vol_{plugin}.json")
     cmd = [VOL_BIN, "-q", *(["--offline"] if OFFLINE else []), "-r", "json",
            "-s", SYMBOL_DIRS, "--cache-path", CACHE_DIR,
+           *(["-o", files_dir] if files_dir else []),
            "-f", dump, plugin, *extra_args]
     started = time.time()
     with open(out_path, "wb") as out:

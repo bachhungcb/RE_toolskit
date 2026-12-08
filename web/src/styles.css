@@ -159,6 +159,8 @@ th[aria-sort] .th-arrow { opacity: 1; color: var(--accent); }
 .dt-pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 8px; font-size: 13px; }
 .dt-pager button { padding: 3px 10px; }
 
+.hash { display: inline-flex; gap: 6px; align-items: flex-start; }
+.hash .btn-sm { padding: 0 6px; font-size: 11px; }
 .hashes { width: auto; margin-top: 10px; }
 .hashes th { padding-left: 0; }
 .hashes td, .hashes th { border: 0; padding-top: 2px; padding-bottom: 2px; }

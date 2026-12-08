@@ -38,6 +38,7 @@ export function Overview({ iocs }: { iocs: Iocs }) {
   const tiles: [string, number | undefined][] = [
     ['Mạng', iocs.network?.length],
     ['Tiến trình', iocs.processes?.length],
+    ['Hash', iocs.hashes?.length],
     ['Service', iocs.services?.length],
     ['File', iocs.filesystem?.length],
     ['Registry', iocs.registry?.length],

@@ -2,7 +2,9 @@
 import type { Columns } from '@/components/DataTable';
 import { SeverityBadge } from '@/components/ui';
 import { fmtSize, mitreUrl, type Severity } from '@/lib/format';
+import { CopyButton } from '@/components/ui';
 import type {
+  FileHash,
   FileIoc,
   MitreTechnique,
   MutexIoc,
@@ -55,6 +57,25 @@ export const processColumns: Columns<ProcessIoc> = [
   { accessorKey: 'pid', header: 'PID', cell: ({ getValue }) => <span className="mono">{String(getValue())}</span> },
   { id: 'ppid', accessorFn: (p) => p.ppid ?? -1, header: 'PPID', cell: ({ row }) => text(row.original.ppid) },
   { id: 'name', accessorFn: (p) => p.name ?? '', header: 'Tên', cell: ({ getValue }) => <strong>{text(getValue())}</strong> },
+  {
+    id: 'image_path',
+    accessorFn: (p) => p.image_path ?? '',
+    header: 'Đường dẫn file',
+    cell: ({ row }) => {
+      const p = row.original;
+      if (!p.image_path && !p.file_objects?.length) return <span className="muted">—</span>;
+      return (
+        <div className="small">
+          {p.image_path ? <div className="mono break">{p.image_path}</div> : null}
+          {p.file_objects?.length ? (
+            <div className="muted">filescan: {p.file_objects.map((o) => o.offset).join(', ')}</div>
+          ) : p.image_path ? (
+            <div className="muted">filescan: không thấy</div>
+          ) : null}
+        </div>
+      );
+    },
+  },
   {
     id: 'cmdline',
     accessorFn: (p) => p.cmdline ?? '',
@@ -189,4 +210,36 @@ export const toolColumns: Columns<ToolResult> = [
     header: 'Output',
     cell: ({ row }) => `${row.original.outputs.length} file · ${fmtSize(row.getValue('outputs') as number)}`,
   },
+];
+
+function HashCell({ value }: { value: string }) {
+  return (
+    <span className="hash">
+      <span className="mono break small">{value}</span> <CopyButton text={value} />
+    </span>
+  );
+}
+
+export const hashColumns: Columns<FileHash> = [
+  {
+    id: 'process',
+    accessorFn: (h) => `${h.process ?? ''} (${h.pid ?? ''})`,
+    header: 'Tiến trình',
+    cell: ({ getValue }) => <strong className="nowrap">{String(getValue())}</strong>,
+  },
+  {
+    id: 'source',
+    accessorFn: (h) => h.source,
+    header: 'Nguồn',
+    cell: ({ row }) => (
+      <div className="small">
+        <div>{row.original.source}</div>
+        <div className="mono break muted">{row.original.path ?? ''}</div>
+        <div className="muted">{fmtSize(row.original.size)}</div>
+      </div>
+    ),
+  },
+  { accessorKey: 'sha256', header: 'SHA-256', enableSorting: false, cell: ({ getValue }) => <HashCell value={String(getValue())} /> },
+  { accessorKey: 'sha1', header: 'SHA-1', enableSorting: false, cell: ({ getValue }) => <HashCell value={String(getValue())} /> },
+  { accessorKey: 'md5', header: 'MD5', enableSorting: false, cell: ({ getValue }) => <HashCell value={String(getValue())} /> },
 ];

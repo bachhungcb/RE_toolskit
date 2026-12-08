@@ -105,6 +105,8 @@ services:
       MEM_JOB_TIMEOUT: ${MEM_JOB_TIMEOUT:-7200}
       VOL_PLUGIN_TIMEOUT: ${VOL_PLUGIN_TIMEOUT:-1800}
       VOL_PARALLEL: ${VOL_PARALLEL:-3}
+      VOL_MAX_PROC_FILES: ${VOL_MAX_PROC_FILES:-15}
+      VOL_KEEP_EXTRACTED: ${VOL_KEEP_EXTRACTED:-0}
       # Hand finished dumps to the tool worker (tools.yml entries with kinds: [memory]).
       TOOLS_EXTEND: ${TOOLS_EXTEND:-1}
       # First folder must be writable: Volatility saves generated symbols there.

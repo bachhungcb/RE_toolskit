@@ -6,16 +6,20 @@ Pipeline (each step prints a PHASE banner, streamed live to the web UI):
   2. Processes                    windows.pslist, windows.psscan, windows.pstree, windows.cmdline
   3. Injection & modules          windows.malfind, windows.dlllist
   4. Network, services, handles   windows.netscan, windows.svcscan, windows.handles
-  5. Heuristics, report, IOCs
+  5. Heuristics, scoring
+  6. Suspicious process files     windows.filescan (on-disk path), pslist --dump and
+                                  dumpfiles (MD5/SHA-1/SHA-256 of each flagged process)
 
 Every finding carries points; the total is capped at 10 and mapped to the same
 verdict scale as the static `triage` engine.
 """
 
 import base64
+import hashlib
 import ipaddress
 import os
 import re
+import shutil
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -23,6 +27,11 @@ from memtriage.vol import PluginError, run_plugin
 
 # Plugins run at the same time (each is one Volatility process on one core).
 PARALLEL = int(os.environ.get("VOL_PARALLEL", "3"))
+# Flagged processes whose files are located and hashed (phase 6).
+MAX_PROC_FILES = int(os.environ.get("VOL_MAX_PROC_FILES", "15"))
+# Keep the extracted executables in <results>/extracted (default: hash, then delete,
+# so live malware is never served back by the web UI).
+KEEP_EXTRACTED = os.environ.get("VOL_KEEP_EXTRACTED", "0") == "1"
 
 # ── Knowledge tables ─────────────────────────────────────────
 
@@ -147,6 +156,22 @@ def val(row, *keys, default=None):
     return default
 
 
+def _norm_path(p):
+    """'\\Device\\HarddiskVolume3\\Windows\\x.exe' and 'C:\\Windows\\x.exe' -> '\\windows\\x.exe'."""
+    p = str(p or "").strip().strip('"').replace("/", "\\").lower()
+    p = re.sub(r"^\\+[?.]+\\", "", p)  # \\?\  \??\  \\.\ prefixes
+    p = re.sub(r"^\\device\\[^\\]+", "", p)
+    p = re.sub(r"^\\systemroot", r"\\windows", p)
+    p = re.sub(r"^[a-z]:", "", p)
+    return p
+
+
+def _exe_from_cmdline(cmd):
+    cmd = (cmd or "").strip()
+    exe = cmd[1:].split('"')[0] if cmd.startswith('"') else cmd.split(" ")[0]
+    return exe if re.match(r"^[a-z]:\\", exe, re.I) else None
+
+
 def as_int(v, default=-1):
     try:
         return int(v)
@@ -169,6 +194,8 @@ class MemoryTriage:
         self.suspicious_paths = []
         self.plugin_status = {}     # plugin -> "ok (12s, 345 rows)" | "failed: ..."
         self.malfind_rows = []
+        self.image_paths = {}       # pid -> full image path (first module in dlllist)
+        self.proc_files = {}        # pid -> {"image_path", "file_objects", "hashes"}
         self.score = 0
         self._futures = {}
         self._pool = None
@@ -184,19 +211,21 @@ class MemoryTriage:
             self._futures[p] = self._pool.submit(run_plugin, self.dump, p, self.outdir, ())
         print(f"  {len(plugins)} plugins started, {workers} at a time (VOL_PARALLEL)")
 
-    def _run(self, plugin, required=False, extra=()):
+    def _run(self, plugin, required=False, extra=(), label=None, out_name=None, files_dir=None):
+        label = label or plugin
         fut = None if extra else self._futures.pop(plugin, None)
-        print(f"  ▶ {plugin} …" + (" (running in parallel)" if fut else ""))
+        print(f"  ▶ {label} …" + (" (running in parallel)" if fut else ""))
         try:
-            rows, took = fut.result() if fut else run_plugin(self.dump, plugin, self.outdir, extra)
+            rows, took = fut.result() if fut else run_plugin(
+                self.dump, plugin, self.outdir, extra, out_name=out_name, files_dir=files_dir)
         except PluginError as e:
-            self.plugin_status[plugin] = f"failed: {str(e).splitlines()[0]}"
+            self.plugin_status[label] = f"failed: {str(e).splitlines()[0]}"
             print(f"  ⚠ {e}")
             if required:
                 raise
             return []
-        self.plugin_status[plugin] = f"ok ({took:.0f}s, {len(rows)} rows)"
-        print(f"  ✓ {plugin}: {len(rows)} rows in {took:.0f}s")
+        self.plugin_status[label] = f"ok ({took:.0f}s, {len(rows)} rows)"
+        print(f"  ✓ {label}: {len(rows)} rows in {took:.0f}s")
         return rows
 
     def _add(self, category, points, title, detail="", pid=None, mitre=None):
@@ -289,8 +318,11 @@ class MemoryTriage:
 
         seen = set()
         for r in self._run("windows.dlllist"):
-            path = str(val(r, "Path", default=""))
+            path = str(val(r, "Path", default="") or "")
             pid = as_int(val(r, "PID"))
+            # The first module of every process is its own executable.
+            if path and pid not in self.image_paths:
+                self.image_paths[pid] = path
             if path and USER_WRITABLE.search(path) and path.lower() not in seen:
                 seen.add(path.lower())
                 self.suspicious_paths.append({"path": path, "behavior": f"DLL loaded by {self._pname(pid)} (PID {pid})"})
@@ -407,6 +439,118 @@ class MemoryTriage:
         for c, v in sorted(per_cat.items(), key=lambda x: -x[1]):
             print(f"    +{min(v, CATEGORY_CAP.get(c, 6))}: {c}")
 
+    def _flagged_pids(self):
+        """Processes with findings, most points first (System/Idle excluded)."""
+        pts = defaultdict(int)
+        for f in self.findings:
+            if f["pid"] is not None and f["pid"] > 4:
+                pts[f["pid"]] += f["points"]
+        return sorted(pts, key=lambda p: (-pts[p], p))
+
+    def phase6_process_files(self):
+        self._phase(6, "SUSPICIOUS PROCESS FILES (filescan, pslist --dump, dumpfiles)")
+        pids = self._flagged_pids()
+        if not pids:
+            print("  (no suspicious process: nothing to locate or hash)")
+            for k in ("windows.filescan", "windows.pslist --dump", "windows.dumpfiles"):
+                self.plugin_status.setdefault(k, "skipped (no suspicious process)")
+            fut = self._futures.pop("windows.filescan", None)
+            if fut:
+                fut.cancel()  # not needed; skip it if it has not started yet
+            return
+        if len(pids) > MAX_PROC_FILES:
+            print(f"  {len(pids)} flagged processes; only the top {MAX_PROC_FILES} by score (VOL_MAX_PROC_FILES)")
+            pids = pids[:MAX_PROC_FILES]
+
+        # 1. Where is each process image on disk? filescan lists every FILE_OBJECT
+        #    in memory; match the image path from dlllist (or the name) against it.
+        by_path, by_base = defaultdict(list), defaultdict(list)
+        for r in self._run("windows.filescan"):
+            name = str(val(r, "Name", default="") or "")
+            off = as_int(val(r, "Offset"), None)
+            if not name or off is None:
+                continue
+            key = _norm_path(name)
+            by_path[key].append((off, name))
+            by_base[key.rsplit("\\", 1)[-1]].append((off, name))
+
+        for pid in pids:
+            p = self.procs.get(pid, {})
+            image = self.image_paths.get(pid) or _exe_from_cmdline(self.cmdlines.get(pid, ""))
+            hits = by_path.get(_norm_path(image), []) if image else []
+            if not hits:
+                # pslist truncates ImageFileName to 14 characters.
+                pname = str(p.get("name", "")).lower()
+                hits = [h for base, hs in by_base.items()
+                        if base == pname or (len(pname) >= 14 and base.startswith(pname)) for h in hs]
+            seen, objs = set(), []
+            for off, name in hits:
+                if off not in seen:
+                    seen.add(off)
+                    objs.append({"offset": hex(off), "path": name})
+            self.proc_files[pid] = {"image_path": image or (objs[0]["path"] if objs else None),
+                                    "file_objects": objs[:3], "hashes": []}
+            where = objs[0]["path"] if objs else "not found by filescan"
+            print(f"  {self._pname(pid)} ({pid}): {image or '?'} → {where}")
+
+        # 2. Hash what memory still holds: the image as mapped in the process
+        #    (pslist --dump) and the file cached by the OS (dumpfiles).
+        work = os.path.join(self.outdir, "_extract")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        offsets = {int(o["offset"], 16): (pid, o["path"])
+                   for pid, f in self.proc_files.items() for o in f["file_objects"]}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            mem = pool.submit(self._run, "windows.pslist", extra=["--pid", *map(str, pids), "--dump"],
+                              label="windows.pslist --dump", out_name="vol_windows.pslist.dump.json",
+                              files_dir=work)
+            disk = pool.submit(self._run, "windows.dumpfiles", extra=["--virtaddr", *map(str, offsets)],
+                               files_dir=work) if offsets else None
+            mem_rows = mem.result()
+            disk_rows = disk.result() if disk else []
+
+        for r in mem_rows:
+            pid, out = as_int(val(r, "PID")), val(r, "File output")
+            if pid in self.proc_files:
+                self._hash_into(pid, work, out, "process image in memory (pslist --dump)", None)
+        for r in disk_rows:
+            off = as_int(val(r, "FileObject"), None)
+            if off in offsets:
+                pid, path = offsets[off]
+                cache = str(val(r, "Cache", default="") or "")
+                self._hash_into(pid, work, val(r, "Result"), f"file cache: {cache} (dumpfiles)", path)
+
+        if KEEP_EXTRACTED:
+            keep = os.path.join(self.outdir, "extracted")
+            shutil.rmtree(keep, ignore_errors=True)
+            os.rename(work, keep)
+            print(f"  extracted files kept in {keep} (VOL_KEEP_EXTRACTED=1)")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+        n = sum(len(f["hashes"]) for f in self.proc_files.values())
+        print(f"  {n} hash(es) for {len(self.proc_files)} suspicious process(es)")
+
+    def _hash_into(self, pid, folder, filename, source, path):
+        if not filename or not isinstance(filename, str):
+            return
+        fp = os.path.join(folder, os.path.basename(filename))
+        if not os.path.isfile(fp):
+            return  # "Error outputting file" and similar
+        h = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
+        size, nonzero = 0, False
+        with open(fp, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                size += len(block)
+                nonzero = nonzero or block.strip(b"\0") != b""
+                for x in h.values():
+                    x.update(block)
+        if not size or not nonzero:
+            return  # nothing of the file was resident in memory
+        self.proc_files[pid]["hashes"].append({
+            "source": source, "path": path or self.proc_files[pid]["image_path"], "size": size,
+            **{k: v.hexdigest() for k, v in h.items()},
+        })
+
     @staticmethod
     def _decode_hint(cmd):
         m = re.search(r"-e(?:nc(?:odedcommand)?|c)?\s+([A-Za-z0-9+/=]{24,})", cmd, re.I)
@@ -435,9 +579,11 @@ class MemoryTriage:
         self.phase1_identify()
         # windows.info has resolved and cached the kernel symbols; the rest only read them.
         self.prefetch(["windows.pslist", "windows.psscan", "windows.cmdline", "windows.malfind",
-                       "windows.netscan", "windows.svcscan", "windows.dlllist", "windows.pstree"])
+                       "windows.netscan", "windows.svcscan", "windows.dlllist", "windows.pstree",
+                       "windows.filescan"])
         self.phase2_processes()
         self.phase3_injection()
         self.phase4_network()
-        self._pool.shutdown(wait=True)
         self.phase5_heuristics()
+        self.phase6_process_files()
+        self._pool.shutdown(wait=True)
