@@ -1,0 +1,8 @@
+# Build context for web.Dockerfile is the repo root: send only what the image
+# needs. Without this, data/ (samples, memory dumps) and a host node_modules
+# (wrong-platform native binaries) would be shipped to the Docker daemon.
+*
+!web/
+web/node_modules/
+web/dist/
+!deploy/nginx/

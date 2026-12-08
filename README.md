@@ -13,7 +13,7 @@ Trình duyệt ──HTTPS/HTTP2──> nginx ──> Go API ──LPUSH──> 
 | Thành phần | Công nghệ | Lý do |
 |---|---|---|
 | Reverse proxy | nginx (stable-alpine) + certbot | HTTPS Let's Encrypt tự gia hạn, HTTP/2, gzip tĩnh nén sẵn, SSE không buffer, rate limit login, header bảo mật, CSP |
-| Frontend | Svelte 5 + Vite (SPA tĩnh) | ~28 KB gzip trang đầu; thư viện Markdown chỉ tải khi mở báo cáo |
+| Frontend | React 19 + TypeScript + Vite, React Router, TanStack Query + Table | SPA tĩnh; trang báo cáo, Markdown và màn hình mẫu tải lazy; vendor tách chunk riêng để cache lâu |
 | API | Go (net/http chuẩn) | Binary tĩnh ~15 MB RAM, upload stream thẳng xuống đĩa vừa băm SHA-256/SHA-1/MD5 |
 | DB | SQLite WAL (`modernc.org/sqlite`, không CGO) | Nhúng trong tiến trình, không tốn network round-trip; API là nơi ghi duy nhất |
 | Hàng đợi + live log | Redis 7 (không persist) | Job queue, pub/sub cho SSE |
@@ -135,7 +135,7 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
 worker/    Worker Python: triage (file mẫu), memtriage (memory dump, Volatility 3), toolrunner (tool ngoài cho artifact)
 tools/     tools.yml (khai báo tool + luật cảnh báo), fetch-ez.sh; binary của tool không đưa vào git
-web/       Svelte SPA
+web/       React SPA (src/app, src/features/{auth,samples,iocs}, src/components, src/hooks)
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
 docker-compose.yml, docker-compose.vt.yml, .env.example
 ```

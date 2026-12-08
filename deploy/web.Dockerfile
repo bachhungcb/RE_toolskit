@@ -1,4 +1,4 @@
-# Builds the Svelte SPA and bakes it into the nginx image (TLS + static + reverse proxy).
+# Builds the React SPA (TypeScript, Vite) and bakes it into the nginx image (TLS + static + reverse proxy).
 FROM node:22-alpine AS build
 WORKDIR /w
 COPY web/package.json web/package-lock.json ./

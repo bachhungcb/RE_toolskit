@@ -1,0 +1,90 @@
+import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query';
+import { api } from '@/lib/api';
+import type { InboxFile, Iocs, Limits, Me, ResultFile, Sample } from '@/lib/types';
+
+// Query keys in one place so invalidation never drifts from the fetchers.
+export const qk = {
+  me: ['me'] as const,
+  samples: (q: string) => ['samples', q] as const,
+  sample: (sha: string) => ['sample', sha] as const,
+  report: (sha: string) => ['sample', sha, 'report'] as const,
+  iocs: (sha: string) => ['sample', sha, 'iocs'] as const,
+  files: (sha: string) => ['sample', sha, 'files'] as const,
+  limits: ['limits'] as const,
+  inbox: ['inbox'] as const,
+};
+
+const isActive = (s?: Pick<Sample, 'status'>) => s?.status === 'queued' || s?.status === 'running';
+
+export function useMe() {
+  return useQuery({
+    queryKey: qk.me,
+    queryFn: () => api<Me>('/api/me'),
+    retry: false,
+    staleTime: 60_000,
+  });
+}
+
+export function useSamples(q: string) {
+  return useQuery<Sample[]>({
+    queryKey: qk.samples(q),
+    queryFn: ({ signal }) =>
+      api<{ samples: Sample[] }>('/api/samples', { query: { q, limit: 200 }, signal }).then((r) => r.samples),
+    placeholderData: keepPreviousData,
+    // Poll only while something is in progress.
+    refetchInterval: (query) => (query.state.data?.some(isActive) ? 3000 : false),
+  });
+}
+
+export function useSample(sha: string) {
+  return useQuery({
+    queryKey: qk.sample(sha),
+    queryFn: ({ signal }) => api<Sample>(`/api/samples/${sha}`, { signal }),
+  });
+}
+
+export function useReport(sha: string, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.report(sha),
+    queryFn: ({ signal }) => api<string>(`/api/samples/${sha}/report`, { signal }),
+    enabled,
+    staleTime: Infinity,
+  });
+}
+
+export function useIocs(sha: string, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.iocs(sha),
+    queryFn: ({ signal }) => api<Iocs>(`/api/samples/${sha}/iocs`, { signal }),
+    enabled,
+    staleTime: Infinity,
+  });
+}
+
+export function useResultFiles(sha: string, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.files(sha),
+    queryFn: ({ signal }) => api<{ files: ResultFile[] }>(`/api/samples/${sha}/files`, { signal }).then((r) => r.files),
+    enabled,
+    staleTime: Infinity,
+  });
+}
+
+export function useLimits() {
+  return useQuery({ queryKey: qk.limits, queryFn: () => api<Limits>('/api/limits'), staleTime: 30_000 });
+}
+
+export function useInbox() {
+  return useQuery({
+    queryKey: qk.inbox,
+    queryFn: () => api<{ files: InboxFile[] }>('/api/inbox').then((r) => r.files),
+  });
+}
+
+/** Drop cached results of a sample (re-run, analysis finished). */
+export function invalidateSample(qc: QueryClient, sha: string) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: qk.sample(sha) }),
+    qc.invalidateQueries({ queryKey: ['samples'] }),
+  ]);
+}
