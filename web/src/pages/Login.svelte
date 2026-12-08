@@ -50,7 +50,7 @@
         <label for="c">Mã MFA</label>
         <!-- svelte-ignore a11y_autofocus -->
         <input id="c" class="mono" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
-          pattern="[0-9]{6}" bind:value={code} required autofocus />
+          pattern={"[0-9]{6}"} bind:value={code} required autofocus />
       </div>
     {/if}
     {#if error}<div class="err">{error}</div>{/if}
