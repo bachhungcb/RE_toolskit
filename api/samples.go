@@ -369,6 +369,20 @@ func (a *App) handleIOCs(w http.ResponseWriter, r *http.Request) {
 	serveResult(w, r, p, "application/json; charset=utf-8", r.URL.Query().Get("download") == "1")
 }
 
+// handleIDA serves the IDA Pro export (written by the optional IDA stage) inline.
+func (a *App) handleIDA(w http.ResponseWriter, r *http.Request) {
+	sha, ok := a.shaParam(w, r)
+	if !ok {
+		return
+	}
+	p := filepath.Join(a.resultsDir(sha), "ida_analysis.json")
+	if _, err := os.Stat(p); err != nil {
+		httpError(w, http.StatusNotFound, "no IDA analysis for this sample")
+		return
+	}
+	serveResult(w, r, p, "application/json; charset=utf-8", r.URL.Query().Get("download") == "1")
+}
+
 func (a *App) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	sha, ok := a.shaParam(w, r)
 	if !ok {

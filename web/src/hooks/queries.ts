@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import type { InboxFile, Iocs, Limits, Me, ResultFile, Sample } from '@/lib/types';
+import type { IdaAnalysis, InboxFile, Iocs, Limits, Me, ResultFile, Sample } from '@/lib/types';
 
 // Query keys in one place so invalidation never drifts from the fetchers.
 export const qk = {
@@ -10,6 +10,7 @@ export const qk = {
   report: (sha: string) => ['sample', sha, 'report'] as const,
   iocs: (sha: string) => ['sample', sha, 'iocs'] as const,
   files: (sha: string) => ['sample', sha, 'files'] as const,
+  ida: (sha: string) => ['sample', sha, 'ida'] as const,
   limits: ['limits'] as const,
   inbox: ['inbox'] as const,
 };
@@ -65,6 +66,16 @@ export function useResultFiles(sha: string, enabled: boolean) {
   return useQuery({
     queryKey: qk.files(sha),
     queryFn: ({ signal }) => api<{ files: ResultFile[] }>(`/api/samples/${sha}/files`, { signal }).then((r) => r.files),
+    enabled,
+    staleTime: Infinity,
+  });
+}
+
+/** IDA Pro export (only exists when the optional IDA stage ran on a PE/ELF sample). */
+export function useIda(sha: string, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.ida(sha),
+    queryFn: ({ signal }) => api<IdaAnalysis>(`/api/samples/${sha}/ida`, { signal }),
     enabled,
     staleTime: Infinity,
   });

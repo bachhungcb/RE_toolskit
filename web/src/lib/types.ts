@@ -165,6 +165,118 @@ export interface Iocs {
   alerts?: ToolAlert[];
   tools?: ToolResult[];
   scoring?: Scoring;
+  /** Summary written by the IDA Pro stage (details in ida_analysis.json). */
+  ida?: IdaSummary;
+}
+
+// ── IDA Pro stage (worker/idatriage) ──
+
+export interface IdaCapability {
+  category: string;
+  apis: string[];
+  dynamic_apis: string[];
+  functions: string[];
+  function_count: number;
+  mitre: MitreRef;
+  high_risk: boolean;
+}
+
+export interface IdaAntiAnalysis {
+  label: string;
+  mitre: MitreRef;
+  functions: string[];
+}
+
+export interface IdaSummary {
+  version: string;
+  ida_version?: string;
+  processor?: string;
+  bits?: number;
+  file_format?: string;
+  decompiler: boolean;
+  capabilities: IdaCapability[];
+  anti_analysis: IdaAntiAnalysis[];
+}
+
+export interface IdaFunction {
+  ea: string;
+  name: string;
+  size: number;
+  lib: boolean;
+  thunk: boolean;
+  callers: number;
+  callees: number;
+  apis: string[];
+  strings: number;
+  xor: number;
+  score: number;
+}
+
+export interface IdaKeyFunction {
+  ea: string;
+  name: string;
+  score: number;
+  reasons: string[];
+  apis: string[];
+  kind: 'pseudocode' | 'disasm';
+  code: string;
+  truncated: boolean;
+  strings: string[];
+}
+
+export interface IdaImport {
+  module: string;
+  name: string;
+  ea: string;
+  refs: number;
+  callers: string[];
+  category: string | null;
+}
+
+export interface IdaString {
+  ea: string;
+  value: string;
+  len: number;
+  type: 'ascii' | 'utf16';
+  xrefs: string[];
+  xref_count: number;
+}
+
+export interface IdaSuspiciousApi {
+  api: string;
+  category: string | null;
+  imported: boolean;
+  module: string;
+  callers: { func: string; ea: string }[];
+}
+
+export interface IdaDynamicApi {
+  api: string;
+  category: string;
+  string_ea: string;
+  xrefs: string[];
+}
+
+export interface IdaAnalysis {
+  tool: string;
+  meta: { ida_version?: string; processor?: string; bits?: number; file_format?: string; imagebase?: string };
+  decompiler: boolean;
+  timing?: { auto_analysis_s: number; total_s: number };
+  stats: Record<string, number>;
+  segments: { name: string; start: string; end: string; size: number; perm: string; class: string }[];
+  entry_points: { ordinal: number; ea: string; name: string }[];
+  imports: IdaImport[];
+  suspicious_apis: IdaSuspiciousApi[];
+  dynamic_apis: IdaDynamicApi[];
+  anti_analysis: {
+    instructions: { func: string; ea: string; special: Record<string, number>; peb: number }[];
+    strings: { value: string; match: string; ea: string; xrefs: string[] }[];
+  };
+  xor_functions: { func: string; ea: string; xor: number; size: number }[];
+  key_functions: IdaKeyFunction[];
+  functions: IdaFunction[];
+  strings: IdaString[];
+  errors: string[];
 }
 
 /** One line of the live analysis log (SSE). */

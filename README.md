@@ -91,6 +91,30 @@ Trên trang chủ chọn tab **Memory dump (Windows)**. Worker riêng `memworker
 - **Dung lượng**: mặc định xóa dump sau khi phân tích xong (`KEEP_DUMPS=false`), chỉ giữ kết quả; muốn phân tích lại phải upload lại. API từ chối upload nếu ổ đĩa còn dưới 2 GB sau khi nhận file. Upload dở dang bị dọn sau 24 giờ.
 - Biến cấu hình: `MAX_DUMP_GB`, `KEEP_DUMPS`, `MEM_CONCURRENCY`, `MEM_JOB_TIMEOUT`, `VOL_PLUGIN_TIMEOUT` (xem `.env.example`).
 
+## Phân tích nâng cao bằng IDA Pro (tùy chọn)
+
+Với mẫu **PE/ELF**, sau phân tích tĩnh của `worker`, mẫu được chuyển sang worker riêng `idaworker` chạy IDA Pro ở chế độ batch (`idat -A -S ida_export.py`), rồi mới tới stage tool ngoài. Chỉ phân tích tĩnh: IDA dựng database từ file, không nạp debugger, không dùng Appcall, không chạy mẫu, không ghi file thực thi nào ra ngoài. Mỗi lần 1 job (`IDA_CONCURRENCY=1`), có timeout (`IDA_TIMEOUT`, mặc định 1200 s), container giới hạn 3 GB RAM, chỉ có mạng internal.
+
+Script IDAPython (`worker/idatriage/ida_export.py`) xuất:
+- danh sách hàm (lib/thunk, caller/callee, API nghi vấn, số lệnh XOR), imports kèm hàm gọi, strings kèm xref, segment, entry point/export;
+- **API nghi vấn có call site** theo nhóm (Practical Malware Analysis ch.7, 11–14, 16–17 và malware-analysis-SKILL.md): injection, hollowing, hook/keylog, dynamic resolution, persistence, credential access, network, crypto, anti-debug, anti-VM…;
+- **API resolve lúc chạy**: tên API chỉ xuất hiện dưới dạng chuỗi (GetProcAddress) mà import table không thấy;
+- **anti-analysis**: `rdtsc`, `cpuid`, `sidt/sgdt/sldt/str`, `in` (cổng VMware), `int 2d/int 3`, truy cập PEB `fs:30h/gs:60h`, chuỗi VM/sandbox/tool phân tích; hàm có vòng XOR nghi vấn;
+- **hàm quan trọng** (xếp hạng theo các dấu hiệu trên + entry/main): pseudocode Hex-Rays nếu license có decompiler, nếu không thì disassembly.
+
+Kết quả: tab **IDA Pro** trên trang mẫu, phần "IDA Pro — advanced static analysis" nối vào báo cáo, và `IOCs_<file>.json` được bổ sung URL/IP/domain/đường dẫn/registry/mutex lấy từ **chuỗi có code tham chiếu** (`confidence: high static (code xref)`), cảnh báo `tool: "IDA Pro"`, kỹ thuật MITRE có call site, khối `ida`. Điểm chỉ tăng tối đa `IDA_MAX_POINTS` (mặc định 2) cho bằng chứng mà phân tích import không thấy (API nguy hiểm resolve lúc chạy, lệnh anti-analysis). File kết quả: `ida_analysis.json`, `ida_pseudocode.c`, `ida.log`, `ida_database.i64` (mở tiếp bằng IDA trên máy mình; tắt bằng `IDA_KEEP_DB=0`).
+
+**Cài đặt trên VPS**
+1. **License**: IDA không nằm trong image. Bản license Hex-Rays của bạn phải **cho phép cài và chạy IDA trên server này** (máy Linux, headless, có thể truy cập qua web bởi người khác). License named/thiết bị cá nhân thường giới hạn số máy và người dùng; license floating/online cần kết nối tới license server, mà `idaworker` không có internet. Kiểm tra điều khoản hoặc hỏi Hex-Rays trước khi cài.
+2. Cài bản **Linux** của IDA (9.x: `idat`; 8.x: `idat64`) vào VPS, ví dụ `/opt/idapro-9.1`, cùng file license (`*.hexlic` / `ida.key`) trong thư mục đó, cho uid 10001 quyền đọc và chạy.
+3. Trong `.env`: `IDA_HOST_DIR=/opt/idapro-9.1` và thêm overlay `COMPOSE_FILE=docker-compose.yml:docker-compose.ida.yml` (giữ các overlay khác, ngăn bằng `:`). Overlay này bật `IDA_EXTEND=1` cho `worker` và thêm service `idaworker`; không bật overlay thì pipeline như cũ.
+4. `sudo install -d -o 10001 -g 10001 -m 750 data/idausr data/idawork` (đã có trong `deploy/setup.sh`), rồi `docker compose up -d --build`.
+5. **EULA**: lần đầu IDA cần chấp nhận EULA. Chạy một lần có terminal để lưu vào `data/idausr/ida.reg`:
+   `docker compose run --rm -it idaworker /opt/ida/idat` (IDA 8: `idat64`), chấp nhận rồi thoát.
+6. Xem `docker compose logs idaworker`: dòng `IDA: ...` báo đường dẫn idat, file license, thư viện thiếu (thêm bằng `IDA_EXTRA_PKGS` rồi build lại) và kết quả `idapyswitch` (IDAPython dùng Python 3.12 của image; đổi bằng `IDA_PYTHON_VERSION` nếu bản IDA của bạn không hỗ trợ).
+
+Không có IDA, sai license hoặc IDA lỗi/timeout: log ghi rõ, stage bị bỏ qua và mẫu vẫn giữ kết quả phân tích chính. Mẫu lớn hơn `IDA_MAX_MB` (mặc định 64) cũng bỏ qua.
+
 ## Tool ngoài: khung mở rộng
 
 Thêm một công cụ phân tích mới **không cần sửa code**: chép tool vào thư mục tools trên VPS (`tools/<Tên>/`, mount chỉ đọc vào worker) và khai báo nó trong `tools/tools.yml`. Worker `toolworker` (Python + .NET runtime, mạng internal không internet, 1 job, 3 GB RAM) đọc lại file này ở mỗi job.
@@ -134,11 +158,11 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 
 ```
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
-worker/    Worker Python: triage (file mẫu), memtriage (memory dump, Volatility 3), toolrunner (tool ngoài cho artifact)
+worker/    Worker Python: triage (file mẫu), memtriage (memory dump, Volatility 3), idatriage (IDA Pro headless), toolrunner (tool ngoài cho artifact)
 tools/     tools.yml (khai báo tool + luật cảnh báo), fetch-ez.sh; binary của tool không đưa vào git
-web/       React SPA (src/app, src/features/{auth,samples,iocs}, src/components, src/hooks)
+web/       React SPA (src/app, src/features/{auth,samples,iocs,ida}, src/components, src/hooks)
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
-docker-compose.yml, docker-compose.vt.yml, .env.example
+docker-compose.yml, docker-compose.vt.yml, docker-compose.ida.yml, .env.example
 ```
 
 ## API

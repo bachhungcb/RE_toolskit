@@ -246,3 +246,9 @@ th[aria-sort] .th-arrow { opacity: 1; color: var(--accent); }
   .hbar li { grid-template-columns: 1fr 48px; }
   .hbar-label { grid-column: 1 / -1; }
 }
+
+/* IDA Pro tab */
+.code-block { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; max-height: 560px; white-space: pre; tab-size: 4; }
+.ida-fn { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px; margin-top: 8px; }
+.ida-fn > summary { cursor: pointer; }
+.ida-fn[open] > summary { margin-bottom: 8px; }

@@ -157,6 +157,7 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /api/samples/{sha}/events", auth(a.handleEvents))
 	mux.Handle("GET /api/samples/{sha}/report", auth(a.handleReport))
 	mux.Handle("GET /api/samples/{sha}/iocs", auth(a.handleIOCs))
+	mux.Handle("GET /api/samples/{sha}/ida", auth(a.handleIDA))
 	mux.Handle("GET /api/samples/{sha}/files", auth(a.handleListFiles))
 	mux.Handle("GET /api/samples/{sha}/files/{name}", auth(a.handleGetFile))
 

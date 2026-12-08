@@ -16,8 +16,10 @@ import { IocView } from '@/features/iocs/IocView';
 
 // Markdown + sanitizer are only needed when the report tab is opened.
 const ReportView = lazy(() => import('./ReportView'));
+// IDA tab: big tables + code, loaded only when opened.
+const IdaView = lazy(() => import('@/features/ida/IdaView'));
 
-type Tab = 'overview' | 'report' | 'iocs' | 'files' | 'log';
+type Tab = 'overview' | 'report' | 'iocs' | 'ida' | 'files' | 'log';
 
 export default function SamplePage() {
   const { sha = '' } = useParams();
@@ -46,12 +48,14 @@ function SampleDetail({ s }: { s: Sample }) {
       qc.invalidateQueries({ queryKey: qk.iocs(sha) });
       qc.invalidateQueries({ queryKey: qk.report(sha) });
       qc.invalidateQueries({ queryKey: qk.files(sha) });
+      qc.invalidateQueries({ queryKey: qk.ida(sha) });
       setTab((t) => (t === 'log' ? 'overview' : t));
     }
   });
 
   const iocs = useIocs(sha, isDone);
   const files = useResultFiles(sha, isDone);
+  const hasIda = !!files.data?.some((f) => f.name === 'ida_analysis.json');
 
   async function rerun() {
     setActionError(null);
@@ -141,6 +145,7 @@ function SampleDetail({ s }: { s: Sample }) {
             { key: 'overview', label: 'Tổng quan', disabled: !iocs.data },
             { key: 'report', label: 'Báo cáo', disabled: !isDone },
             { key: 'iocs', label: 'IOCs', disabled: !iocs.data },
+            ...(hasIda ? [{ key: 'ida' as const, label: 'IDA Pro' }] : []),
             { key: 'files', label: `File kết quả${files.data ? ` (${files.data.length})` : ''}`, disabled: !files.data?.length },
             { key: 'log', label: `Log (${log.lines.length})` },
           ]}
@@ -153,6 +158,10 @@ function SampleDetail({ s }: { s: Sample }) {
           </Suspense>
         ) : tab === 'iocs' && iocs.data ? (
           <IocView iocs={iocs.data} sha={sha} />
+        ) : tab === 'ida' && hasIda ? (
+          <Suspense fallback={<Loading />}>
+            <IdaView sha={sha} />
+          </Suspense>
         ) : tab === 'files' && files.data ? (
           <FilesView sha={sha} files={files.data} />
         ) : (

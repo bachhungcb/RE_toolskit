@@ -2,7 +2,8 @@
 Shared plumbing for the RE Toolkit workers (file triage and memory analysis).
 
 Protocol with the Go API (all through Redis):
-  * jobs arrive as JSON on a list (BRPOP)              {"sha256", "filename", "kind", "vt"}
+  * jobs arrive as JSON on a list (BRPOP)              {"sha256", "filename", "kind", "vt", "stage"?}
+    (no stage = main engine; "ida" / "extend" = optional follow-up stages)
   * status changes go to `triage:events` (LPUSH)       {"sha256", "status": running|done|error, ...}
   * every console line goes to `log:<sha>` (replay) and `chan:<sha>` (live SSE)
 
@@ -30,6 +31,15 @@ TOOLS_QUEUE = "tools:queue"
 # external tools declared for this kind in tools.yml run on it too ("extend"
 # stage). The sample stays "running" until that stage reports done.
 TOOLS_EXTEND = os.environ.get("TOOLS_EXTEND", "0") == "1"
+# IDA Pro stage: PE/ELF file samples go to the IDA worker (ida_main.py) after
+# the main engine and before the external tools. Only set it where the IDA
+# worker runs (docker-compose.ida.yml), otherwise jobs would wait forever.
+IDA_EXTEND = os.environ.get("IDA_EXTEND", "0") == "1"
+IDA_QUEUE = "ida:queue"
+IDA_FILE_TYPES = {"pe", "elf"}
+# Stages that only add to a finished analysis: when one fails, the main
+# results are kept and the pipeline moves on.
+OPTIONAL_STAGES = ("ida", "extend")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -106,22 +116,36 @@ def _child(target, job):
     os._exit(code)
 
 
+def _next_stage(job, summary):
+    """(queue, stage) of the next stage for a job that just succeeded, or None.
+    Order: main engine -> ida (PE/ELF files) -> extend (external tools)."""
+    stage = job.get("stage")
+    if (stage is None and IDA_EXTEND and (job.get("kind") or "file") == "file"
+            and summary.get("file_type") in IDA_FILE_TYPES):
+        return IDA_QUEUE, "ida"
+    if stage in (None, "ida") and TOOLS_EXTEND:
+        return TOOLS_QUEUE, "extend"
+    return None
+
+
 def _finish(r, job, exitcode, reason=None):
     sha = job["sha256"]
-    summary = os.path.join(results_dir(sha), "summary.json")
-    extend_stage = job.get("stage") == "extend"
-    if exitcode == 0 and os.path.isfile(summary) and TOOLS_EXTEND and not extend_stage:
-        r.lpush(TOOLS_QUEUE, json.dumps({**job, "stage": "extend"}))
-        print(f"[next] {sha} -> external tools stage", flush=True)
-        return
-    if extend_stage and exitcode != 0 and os.path.isfile(summary):
-        # The main analysis is complete; a failing extra tool must not discard it.
+    summary_path = os.path.join(results_dir(sha), "summary.json")
+    stage = job.get("stage")
+    if stage in OPTIONAL_STAGES and exitcode != 0 and os.path.isfile(summary_path):
+        # The main analysis is complete; a failing optional stage must not discard it.
         RedisLog(r, sha, r.llen(f"log:{sha}")).emit(
-            f"[worker] external tools stage failed ({reason or f'exit code {exitcode}'}); main results kept")
+            f"[worker] {stage} stage failed ({reason or f'exit code {exitcode}'}); main results kept")
         exitcode = 0
-    if exitcode == 0 and os.path.isfile(summary):
-        with open(summary, encoding="utf-8") as f:
-            push_event(r, sha, "done", summary=json.load(f))
+    if exitcode == 0 and os.path.isfile(summary_path):
+        with open(summary_path, encoding="utf-8") as f:
+            summary = json.load(f)
+        nxt = _next_stage(job, summary)
+        if nxt:
+            r.lpush(nxt[0], json.dumps({**job, "stage": nxt[1]}))
+            print(f"[next] {sha} -> {nxt[1]} stage", flush=True)
+            return
+        push_event(r, sha, "done", summary=summary)
         print(f"[done] {sha}", flush=True)
         return
     if reason is None:
@@ -190,7 +214,7 @@ def serve(queue_key, target, concurrency, timeout, banner):
         if not os.path.isfile(sample_path(sha)):
             push_event(r, sha, "error", error="sample file missing")
             continue
-        if job.get("stage") != "extend":
+        if not job.get("stage"):
             push_event(r, sha, "running")
         p = ctx.Process(target=_child, args=(target, job), daemon=True)
         p.start()

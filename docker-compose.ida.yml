@@ -1,0 +1,65 @@
+# Optional overlay: IDA Pro headless stage for PE/ELF samples.
+# Enable it in .env (add the file to COMPOSE_FILE, keep the VT overlay if you use it):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ida.yml
+#   IDA_HOST_DIR=/opt/idapro-9.x        # Linux IDA install folder ON THE VPS
+#
+# Flow: worker (main triage) -> idaworker (this file, PE/ELF only) -> toolworker
+# (external tools) -> done. One IDA job at a time; if IDA is missing or fails,
+# the sample keeps its main results.
+#
+# License: IDA is not bundled. Your Hex-Rays license must allow installing and
+# running IDA on this server (see README "IDA Pro").
+services:
+  worker:
+    environment:
+      IDA_EXTEND: "1"
+
+  idaworker:
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    build:
+      context: ./worker
+      dockerfile: Dockerfile.ida
+      args:
+        PYTHON_VERSION: ${IDA_PYTHON_VERSION:-3.12}
+        IDA_EXTRA_PKGS: ${IDA_EXTRA_PKGS:-}
+    user: "10001:10001"
+    # Fixed hostname: some IDA licenses are tied to the machine name.
+    hostname: ${IDA_HOSTNAME:-re-ida}
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /data
+      IDA_DIR: /opt/ida
+      IDAUSR: /idausr
+      IDA_WORK_DIR: /work
+      IDA_CONCURRENCY: "1"
+      IDA_TIMEOUT: ${IDA_TIMEOUT:-1200}
+      IDA_MAX_MB: ${IDA_MAX_MB:-64}
+      IDA_DECOMPILE_TOP: ${IDA_DECOMPILE_TOP:-15}
+      IDA_MAX_POINTS: ${IDA_MAX_POINTS:-2}
+      IDA_KEEP_DB: ${IDA_KEEP_DB:-1}
+      # Continue with the external tools stage after IDA (same as the other workers).
+      TOOLS_EXTEND: ${TOOLS_EXTEND:-1}
+    volumes:
+      - ./data/samples:/data/samples:ro
+      - ./data/results:/data/results
+      # IDA install (with the license file), read-only: the worker can run it, never change it.
+      - ${IDA_HOST_DIR:-./ida}:/opt/ida:ro
+      # IDA user dir: ida.reg (EULA acceptance, IDAPython selection), writable by uid 10001.
+      - ./data/idausr:/idausr
+      # IDA databases during a job (deleted afterwards).
+      - ./data/idawork:/work
+    tmpfs: ["/tmp:size=512m,noexec,nosuid"]
+    # Internal network only: no internet. A Hex-Rays license that needs an
+    # online/floating license server will NOT work here (see README).
+    networks: [internal]
+    depends_on: [redis]
+    # Auto-analysis of a large binary can take a few GB.
+    mem_limit: ${IDA_MEM_LIMIT:-3g}
+    cpus: ${IDA_CPUS:-2}
+    pids_limit: 256

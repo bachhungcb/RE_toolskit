@@ -7,6 +7,7 @@ const fileUrl = (sha: string, name: string) => `/api/samples/${sha}/files/${enco
 function group(name: string) {
   if (name.startsWith('tool_')) return 'tool ngoài';
   if (name.startsWith('vol_')) return 'volatility';
+  if (name.startsWith('ida_') || name === 'ida.log') return 'IDA Pro';
   if (name.startsWith('malware_report_') || name.startsWith('IOCs_')) return 'báo cáo';
   return 'engine';
 }

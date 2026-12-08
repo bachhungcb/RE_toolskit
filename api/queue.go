@@ -15,6 +15,7 @@ const (
 	queueKey      = "triage:queue"  // API -> file worker jobs
 	memQueueKey   = "mem:queue"     // API -> memory (Volatility 3) worker jobs
 	toolsQueueKey = "tools:queue"   // API -> external-tool worker jobs (artifacts)
+	idaQueueKey   = "ida:queue"     // file worker -> IDA Pro worker (PE/ELF, optional stage)
 	eventsKey     = "triage:events" // worker -> API status changes
 )
 
@@ -124,7 +125,7 @@ func (a *App) requeueUnfinished(ctx context.Context) {
 		time.Sleep(time.Second)
 	}
 	var queued int64
-	for _, k := range []string{queueKey, memQueueKey, toolsQueueKey} {
+	for _, k := range []string{queueKey, memQueueKey, toolsQueueKey, idaQueueKey} {
 		n, _ := a.rdb.LLen(ctx, k).Result()
 		queued += n
 	}

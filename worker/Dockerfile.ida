@@ -1,0 +1,28 @@
+# IDA worker: runs IDA Pro headless (idat -A + IDAPython) on PE/ELF samples.
+# IDA itself is NOT in the image (licensed software): the Linux install folder
+# on the VPS is mounted read-only at /opt/ida (IDA_HOST_DIR in .env).
+#
+# IDAPython uses the libpython of this image (python:*-slim is built with
+# --enable-shared); ida_main.py runs idapyswitch at startup to select it.
+# Pick a Python version your IDA release supports (IDA 9.x: 3.8 - 3.12+).
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim
+
+# Libraries idat commonly needs on a minimal Debian. The worker log prints
+# "IDA: MISSING shared libraries: ..." at startup if more are needed: add them
+# with --build-arg IDA_EXTRA_PKGS="libfoo1 libbar2".
+ARG IDA_EXTRA_PKGS=""
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libstdc++6 libgcc-s1 zlib1g libglib2.0-0 libxml2 \
+      ${IDA_EXTRA_PKGS} \
+ && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir "redis>=5.0"
+
+WORKDIR /app
+COPY common.py ida_main.py ./
+COPY idatriage ./idatriage
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
+    IDA_DIR=/opt/ida IDAUSR=/idausr
+USER 10001:10001
+CMD ["python", "-u", "ida_main.py"]

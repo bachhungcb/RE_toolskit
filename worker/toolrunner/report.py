@@ -209,10 +209,14 @@ def merge_reports(run, base_score):
         iocs.setdefault("filesystem", []).extend(f for f in run.filesystem if f["path"].lower() not in paths)
         keys = {r.get("key", "").lower() for r in iocs.get("registry", [])}
         iocs.setdefault("registry", []).extend(r for r in run.registry if r["key"].lower() not in keys)
-        iocs["alerts"] = [{k: a[k] for k in ("tool", "title", "points", "count", "mitre")} | {"examples": a["examples"][:5]}
-                          for a in run.alerts]
-        iocs["tools"] = [{k: r[k] for k in ("tool", "inputs", "status", "rows", "alerts", "outputs", "runs")}
-                         for r in run.results]
+        # Keep entries written by earlier stages (e.g. the IDA Pro stage).
+        mine = {r["tool"] for r in run.results}
+        iocs["alerts"] = [a for a in iocs.get("alerts", []) if a.get("tool") not in mine] + [
+            {k: a[k] for k in ("tool", "title", "points", "count", "mitre")} | {"examples": a["examples"][:5]}
+            for a in run.alerts]
+        iocs["tools"] = [t for t in iocs.get("tools", []) if t.get("tool") not in mine] + [
+            {k: r[k] for k in ("tool", "inputs", "status", "rows", "alerts", "outputs", "runs")}
+            for r in run.results]
         known = {m.get("technique_id") for m in iocs.get("mitre_attck", [])}
         for a in run.alerts:
             if a["mitre"] and a["mitre"][0] not in known:
