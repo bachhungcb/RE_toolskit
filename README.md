@@ -90,22 +90,33 @@ Trên trang chủ chọn tab **Memory dump (Windows)**. Worker riêng `memworker
 - **Dung lượng**: mặc định xóa dump sau khi phân tích xong (`KEEP_DUMPS=false`), chỉ giữ kết quả; muốn phân tích lại phải upload lại. API từ chối upload nếu ổ đĩa còn dưới 2 GB sau khi nhận file. Upload dở dang bị dọn sau 24 giờ.
 - Biến cấu hình: `MAX_DUMP_GB`, `KEEP_DUMPS`, `MEM_CONCURRENCY`, `MEM_JOB_TIMEOUT`, `VOL_PLUGIN_TIMEOUT` (xem `.env.example`).
 
-## Artifact và tool ngoài (Eric Zimmerman's tools)
+## Tool ngoài: khung mở rộng
 
-Tab **Artifact / KAPE** nhận gói KAPE (`.zip`, `.tar.gz`) hoặc từng file `.evtx`, `$MFT`, registry hive (`NTUSER.DAT`, `SYSTEM`, `SOFTWARE`, `Amcache.hve`…). Worker riêng `toolworker` (có .NET runtime, mạng internal không internet, 1 job, 3 GB RAM) giải nén an toàn (chặn `../`, symlink, zip bomb, giới hạn `ARTIFACT_MAX_UNPACK_GB`), chọn tool theo tên file rồi chạy, đọc CSV/JSON đầu ra, áp luật cảnh báo và ghi `malware_report_*.md` + `IOCs_*.json` (thêm `alerts`, `tools`). CSV gốc của từng tool nằm trong mục file kết quả (`tool_<Tên>_*.csv`, log `tool_<Tên>.log`).
+Thêm một công cụ phân tích mới **không cần sửa code**: chép tool vào thư mục tools trên VPS (`tools/<Tên>/`, mount chỉ đọc vào worker) và khai báo nó trong `tools/tools.yml`. Worker `toolworker` (Python + .NET runtime, mạng internal không internet, 1 job, 3 GB RAM) đọc lại file này ở mỗi job.
 
-1. Tải tool lên VPS (trong thư mục dự án):
-   ```bash
-   sudo apt install -y unzip
-   bash tools/fetch-ez.sh                      # EvtxECmd, MFTECmd, RECmd (bản .NET 9)
-   bash tools/fetch-ez.sh LECmd AmcacheParser  # thêm tool khác nếu cần
-   docker compose up -d --build toolworker
-   ```
-   Hoặc tự chép tool vào `tools/<Tên>/` (ví dụ `tools/EvtxECmd/EvtxECmd.dll`). Muốn để tool ở chỗ khác thì đặt `TOOLS_DIR=/opt/tools` trong `.env` và chép `tools/tools.yml` vào đó.
-2. Khai báo tool trong `tools/tools.yml`: file nào thì chạy (`match`), lệnh (`command`, chỉ dùng các biến `{tools} {root} {input} {out} {stem} {n}`), timeout, file đầu ra, cột cần quét IOC (`ioc_columns`) và luật cảnh báo (`alerts`: regex theo cột, điểm, MITRE). File được đọc lại ở mỗi job, sửa xong không cần restart.
-3. Chỉ chạy được những gì có trong file này; chương trình phải là `dotnet`/`python3` hoặc nằm trong thư mục tools. Web không bao giờ truyền lệnh hay tham số tùy ý.
+Mỗi tool khai báo:
 
-Lưu ý: image dùng .NET 10 runtime và `DOTNET_ROLL_FORWARD=Major` nên chạy được bản net6/net9 của EZ tools. PECmd trên Linux không giải nén được prefetch Windows 10+ nên không cấu hình sẵn; tool có GUI không dùng được. File ảnh đĩa (`.vhdx`, `.e01`) chưa được mở: xuất KAPE ra dạng file/zip.
+| Trường | Ý nghĩa |
+|---|---|
+| `kinds` | Chạy cho loại mẫu nào: `file` (sau phân tích tĩnh), `memory` (sau Volatility), `artifact` (gói KAPE, .evtx, $MFT, hive) |
+| `match`, `match_type`, `match_path` | Chọn file theo tên (glob), theo loại phát hiện được (`pe`, `office`, `script`, `elf`, `memory`…), theo đường dẫn trong gói |
+| `command`, `run`, `timeout` | Lệnh dạng danh sách (chỉ các biến `{tools} {root} {input} {out} {stem} {n}`), chạy một lần hay từng file |
+| `outputs`, `stdout`, `parse`, `rows_path` | File đầu ra cần giữ / lưu stdout thành file; đọc CSV, JSON lines hoặc một tài liệu JSON (chỉ đường tới danh sách dòng) |
+| `ioc_columns`, `alerts` | Cột quét IP/URL công khai; luật cảnh báo (regex theo cột, điểm, MITRE, số lần tối thiểu, cột hiển thị, IOC sinh ra) |
+
+Với `file` và `memory`, sau khi engine chính xong, mẫu được chuyển sang tool worker; kết quả tool được **ghép vào cùng báo cáo và IOCs.json** (mục "External tools", `alerts`, `tools`), điểm cảnh báo cộng vào điểm mẫu (tối đa 10). Tool lỗi hay quá giờ không làm mất kết quả chính. Với `artifact`, các tool chính là phần phân tích.
+
+`tools/tools.yml` có sẵn: EvtxECmd, MFTECmd, RECmd (artifact) kèm ~20 luật cảnh báo; ví dụ tắt sẵn cho capa, FLOSS (file) và bulk_extractor (memory), LECmd, AmcacheParser. Bật bằng `enabled: true` sau khi chép tool vào.
+
+An toàn: chương trình phải là `dotnet`/`python3` hoặc nằm trong thư mục tools; web không truyền lệnh hay tham số; gói artifact được giải nén có kiểm tra (`../`, symlink, zip bomb, `ARTIFACT_MAX_UNPACK_GB`). Muốn tắt hẳn bước tool cho file/memory: `TOOLS_EXTEND=0` trong `.env`.
+
+Ví dụ với Eric Zimmerman's tools:
+```bash
+sudo apt install -y unzip
+bash tools/fetch-ez.sh                      # EvtxECmd, MFTECmd, RECmd (bản .NET 9)
+bash tools/fetch-ez.sh LECmd AmcacheParser  # thêm tool khác nếu cần
+```
+Image dùng .NET 10 runtime với `DOTNET_ROLL_FORWARD=Major` nên chạy được bản net6/net9. Tool cần runtime khác (Java, Wine…) thì thêm vào `worker/Dockerfile.tools` hoặc dùng bản build tĩnh. File ảnh đĩa (`.vhdx`, `.e01`) chưa được mở.
 
 ## Chạy thử trên máy (Docker Desktop)
 

@@ -106,7 +106,9 @@ class ToolRun:
         return "CRITICAL — confirmed malicious activity"
 
 
-def match_files(tool, files):
+def match_files(tool, files, file_type=None):
+    if tool["match_type"] and not tool["match_type"].search(file_type or ""):
+        return []
     out = []
     for rel, path in files:
         base = rel.rsplit("/", 1)[-1].lower()
@@ -137,12 +139,22 @@ def _env():
 def _execute(tool, values, log_path):
     argv = [a.format_map(values) for a in tool["command"]]
     started = time.time()
+    stdout_path = None
+    if tool["stdout"]:
+        stdout_path = os.path.join(values["out"], os.path.basename(tool["stdout"].format_map(values)))
     with open(log_path, "ab") as lf:
         lf.write(("$ " + " ".join(argv) + "\n").encode("utf-8", "replace"))
         lf.flush()
         try:
-            p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT,
-                               cwd=values["out"], env=_env(), timeout=tool["timeout"])
+            # stdout goes to the declared output file if any, otherwise to the log.
+            so = open(stdout_path, "wb") if stdout_path else lf
+            try:
+                p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=so,
+                                   stderr=subprocess.STDOUT if so is lf else lf,
+                                   cwd=values["out"], env=_env(), timeout=tool["timeout"])
+            finally:
+                if so is not lf:
+                    so.close()
             code = p.returncode
         except subprocess.TimeoutExpired:
             code = "timeout"
@@ -159,7 +171,32 @@ def _tail(path, n=LOG_TAIL):
         return []
 
 
-def _iter_rows(path, fmt):
+def _flat(v, prefix="", depth=0, out=None):
+    """Flatten nested JSON into {"a.b": "value"} so alert rules can address any field."""
+    out = {} if out is None else out
+    if isinstance(v, dict) and depth < 4:
+        for k, x in v.items():
+            _flat(x, f"{prefix}.{k}" if prefix else str(k), depth + 1, out)
+    elif isinstance(v, list):
+        out[prefix or "value"] = json.dumps(v, ensure_ascii=False, default=str)[:4000]
+    else:
+        out[prefix or "value"] = "" if v is None else str(v)
+    return out
+
+
+def _rows_at(data, rows_path):
+    for part in (rows_path or "").split("."):
+        if part:
+            data = data.get(part) if isinstance(data, dict) else None
+    if isinstance(data, list):
+        for row in data:
+            yield _flat(row)
+    elif isinstance(data, dict):
+        for k, v in data.items():
+            yield {"key": str(k), **_flat(v)}
+
+
+def _iter_rows(path, fmt, rows_path=None):
     if fmt == "csv":
         with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
             yield from csv.DictReader(f)
@@ -167,19 +204,28 @@ def _iter_rows(path, fmt):
         with open(path, encoding="utf-8-sig", errors="replace") as f:
             head = f.read(1)
             f.seek(0)
-            if head == "[":
-                data = json.load(f)
-                for row in data if isinstance(data, list) else []:
-                    if isinstance(row, dict):
-                        yield row
+            if rows_path or head == "[":
+                yield from _rows_at(json.load(f), rows_path)
+            elif head == "{" and _single_doc(path):
+                yield _flat(json.load(f))  # one document = one row (use rows_path to split it)
             else:  # JSON lines
                 for line in f:
                     line = line.strip()
                     if line.startswith("{"):
                         try:
-                            yield json.loads(line)
+                            yield _flat(json.loads(line))
                         except ValueError:
                             continue
+
+
+def _single_doc(path):
+    """True if the file is one JSON document (not JSON lines)."""
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            json.load(f)
+        return True
+    except ValueError:
+        return False
 
 
 def _digest(run, tool, files):
@@ -190,7 +236,7 @@ def _digest(run, tool, files):
     columns = set()
     for path in files:
         try:
-            for row in _iter_rows(path, tool["parse"]):
+            for row in _iter_rows(path, tool["parse"], tool["rows_path"]):
                 rows_total += 1
                 row = {k: ("" if v is None else str(v)) for k, v in row.items() if k}
                 if rows_total == 1:

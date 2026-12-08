@@ -6,14 +6,20 @@ Schema (see tools/tools.yml for the shipped example):
       - name: EvtxECmd                     # letters, digits, - _ only
         enabled: true
         description: Windows event logs
-        match: ["*.evtx"]                  # globs on the file name (case-insensitive)
+        kinds: [artifact]                  # sample kinds: file, memory, artifact (default: artifact)
+        match: ["*.evtx"]                  # globs on the file name (case-insensitive; default "*")
+        match_type: "^pe$"                 # optional regex on the detected type (file: pe, office,
+                                           #   script, elf, unknown; memory: memory)
         match_path: "winevt"               # optional regex on the relative path
         run: once                          # once: one run over {root}; per_file: one run per match
         max_files: 50                      # per_file only
         command: [dotnet, "{tools}/EvtxECmd/EvtxECmd.dll", -d, "{root}", --csv, "{out}"]
         timeout: 1800                      # seconds
         outputs: ["*.csv"]                 # files kept from {out} (globs)
+        stdout: tool_{n}.json              # optional: save standard output as this file in {out}
         parse: csv                         # csv | json | none
+        rows_path: rules                   # json only: dot path to the list/dict holding the rows
+                                           #   (dict -> one row per key, column "key")
         ioc_columns: [RemoteHost, Payload] # columns scanned for public IPs / URLs
         alerts:                            # each rule: all `where` regexes must match one row
           - title: Security log cleared
@@ -38,6 +44,8 @@ TOOLS_DIR = os.environ.get("TOOLS_DIR", "/tools")
 CONFIG_PATH = os.environ.get("TOOLS_CONFIG", os.path.join(TOOLS_DIR, "tools.yml"))
 INTERPRETERS = {"dotnet", "python3"}
 PLACEHOLDERS = {"tools", "root", "input", "out", "stem", "n"}
+KIND_ARTIFACT = "artifact"
+KINDS = {"file", "memory", KIND_ARTIFACT}
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 PH_RE = re.compile(r"\{(\w+)\}")
 
@@ -51,6 +59,16 @@ def _compile(rx, where):
         return re.compile(rx, re.I)
     except re.error as e:
         raise ConfigError(f"{where}: bad regex {rx!r}: {e}")
+
+
+def _stdout_name(v, name):
+    """`stdout: capa_{n}.json` saves the tool's standard output as that file in {out}."""
+    if not v:
+        return None
+    v = str(v)
+    if not re.match(r"^[\w.{}-]{1,80}$", v) or set(PH_RE.findall(v)) - {"n", "stem"}:
+        raise ConfigError(f"{name}: stdout must be a plain file name (placeholders {{n}} {{stem}} only)")
+    return v
 
 
 def _tool(t, i):
@@ -77,11 +95,14 @@ def _tool(t, i):
         raise ConfigError(f"{name}: run must be 'once' or 'per_file'")
     if run == "once" and any("{input}" in a or "{stem}" in a for a in cmd):
         raise ConfigError(f"{name}: {{input}}/{{stem}} need run: per_file")
-    match = t.get("match") or []
+    match = t.get("match") or ["*"]
     if isinstance(match, str):
         match = [match]
-    if not match:
-        raise ConfigError(f"{name}: match must list at least one file-name glob")
+    kinds = t.get("kinds") or [KIND_ARTIFACT]
+    if isinstance(kinds, str):
+        kinds = [kinds]
+    if not set(kinds) <= KINDS:
+        raise ConfigError(f"{name}: kinds must be among {sorted(KINDS)}")
     alerts = []
     for j, a in enumerate(t.get("alerts") or []):
         where = a.get("where") or {}
@@ -106,6 +127,8 @@ def _tool(t, i):
         "name": name,
         "description": str(t.get("description", "")),
         "match": [str(m).lower() for m in match],
+        "kinds": list(kinds),
+        "match_type": _compile(t["match_type"], f"{name}.match_type") if t.get("match_type") else None,
         "match_path": _compile(t["match_path"], f"{name}.match_path") if t.get("match_path") else None,
         "run": run,
         "max_files": int(t.get("max_files", 50)),
@@ -113,13 +136,16 @@ def _tool(t, i):
         "timeout": int(t.get("timeout", 1800)),
         "outputs": [str(o) for o in (t.get("outputs") or ["*"])],
         "parse": t.get("parse", "csv"),
+        "stdout": _stdout_name(t.get("stdout"), name),
+        "rows_path": str(t["rows_path"]) if t.get("rows_path") else None,
         "ioc_columns": [str(c) for c in (t.get("ioc_columns") or [])],
         "alerts": alerts,
     }
 
 
-def load_tools(path=CONFIG_PATH):
-    """Return the enabled tool definitions. Raises ConfigError on a bad file."""
+def load_tools(path=CONFIG_PATH, kind=None):
+    """Return the enabled tool definitions (only those for `kind` if given).
+    Raises ConfigError on a bad file."""
     if not os.path.isfile(path):
         raise ConfigError(f"tool config not found: {path} (mount the tools folder at {TOOLS_DIR})")
     with open(path, encoding="utf-8") as f:
@@ -132,5 +158,6 @@ def load_tools(path=CONFIG_PATH):
         if tool["name"] in seen:
             raise ConfigError(f"duplicate tool name {tool['name']}")
         seen.add(tool["name"])
-        tools.append(tool)
+        if kind is None or kind in tool["kinds"]:
+            tools.append(tool)
     return tools

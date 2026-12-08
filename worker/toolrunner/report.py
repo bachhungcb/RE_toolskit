@@ -138,3 +138,92 @@ def write_reports(run, sha256, md5, sha1, size, staged):
     with open(os.path.join(run.outdir, f"IOCs_{safe}.json"), "w", encoding="utf-8") as f:
         json.dump(iocs, f, indent=2, ensure_ascii=False, default=str)
     return report_path
+
+
+# ── "extend" stage: tools run after the main engine on a file sample or a dump ──
+
+def _ext_markdown(run):
+    alerts = sorted(run.alerts, key=lambda a: (-a["points"], -a["count"]))
+    L = ["", "---", "", "## External tools", "",
+         f"Tools declared in tools.yml for this kind of sample (toolrunner v{VERSION}).", "",
+         "| Tool | Status | Rows | Alerts | Output |", "|---|---|---|---|---|"]
+    for r in run.results:
+        outs = ", ".join(f"`{_md(o['name'])}`" for o in r["outputs"][:5]) or "—"
+        L.append(f"| {_md(r['tool'])} | {_md(r['status'])} | {r['rows']:,} | {r['alerts']} | {outs} |")
+    for r in run.results:
+        if r["status"] != "ok" and r.get("log_tail"):
+            L += ["", f"**{_md(r['tool'])}** — last log lines:", "", "```text"] + [ln[:300] for ln in r["log_tail"]] + ["```"]
+    L.append("")
+    for a in alerts:
+        att = f" — {a['mitre'][0]} {a['mitre'][1]}" if a["mitre"] else ""
+        L += [f"### {_md(a['tool'])}: {_md(a['title'])} (+{a['points']}, {a['count']:,} hit(s)){_md(att)}", ""]
+        if a["examples"]:
+            cols = list(a["examples"][0].keys())
+            L += ["| " + " | ".join(_md(c) for c in cols) + " |", "|" + "---|" * len(cols)]
+            L += ["| " + " | ".join(_md(ex.get(c, ""))[:250] for c in cols) + " |" for ex in a["examples"]]
+        L.append("")
+    if run.network or run.filesystem or run.registry:
+        L += ["**IOCs from tools**", ""]
+        L += [f"- {n['type']} `{_md(n['defanged'])}` — {_md(n['source'])}" for n in run.network[:200]]
+        L += [f"- path `{_md(f['path'])}` — {_md(f['behavior'])}" for f in run.filesystem[:200]]
+        L += [f"- registry `{_md(r['key'])}` — {_md(r['behavior'])}" for r in run.registry[:200]]
+        L.append("")
+    return L
+
+
+def _atomic_write(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _find(outdir, prefix, suffix):
+    for n in sorted(os.listdir(outdir)):
+        if n.startswith(prefix) and n.endswith(suffix):
+            return os.path.join(outdir, n)
+    return None
+
+
+def merge_reports(run, base_score):
+    """Append the tools' results to the main engine's report and IOCs, and
+    raise the score by the points of fired alerts (capped at 10).
+    Returns (new_score, points_added)."""
+    added = sum(a["points"] for a in run.alerts)
+    score = min(10, base_score + added)
+    md = _find(run.outdir, "malware_report_", ".md")
+    if md:
+        with open(md, encoding="utf-8") as f:
+            text = f.read()
+        if added:
+            text += f"\n\n> Score raised from {base_score} to {score}/10 by external tool alerts.\n"
+        _atomic_write(md, text + "\n".join(_ext_markdown(run)))
+
+    js = _find(run.outdir, "IOCs_", ".json")
+    if js:
+        with open(js, encoding="utf-8") as f:
+            iocs = json.load(f)
+        seen = {(n.get("type"), n.get("value")) for n in iocs.get("network", [])}
+        iocs.setdefault("network", []).extend(n for n in run.network if (n["type"], n["value"]) not in seen)
+        paths = {f.get("path", "").lower() for f in iocs.get("filesystem", [])}
+        iocs.setdefault("filesystem", []).extend(f for f in run.filesystem if f["path"].lower() not in paths)
+        keys = {r.get("key", "").lower() for r in iocs.get("registry", [])}
+        iocs.setdefault("registry", []).extend(r for r in run.registry if r["key"].lower() not in keys)
+        iocs["alerts"] = [{k: a[k] for k in ("tool", "title", "points", "count", "mitre")} | {"examples": a["examples"][:5]}
+                          for a in run.alerts]
+        iocs["tools"] = [{k: r[k] for k in ("tool", "inputs", "status", "rows", "alerts", "outputs", "runs")}
+                         for r in run.results]
+        known = {m.get("technique_id") for m in iocs.get("mitre_attck", [])}
+        for a in run.alerts:
+            if a["mitre"] and a["mitre"][0] not in known:
+                known.add(a["mitre"][0])
+                iocs.setdefault("mitre_attck", []).append({"technique_id": a["mitre"][0], "technique_name": a["mitre"][1],
+                                                           "evidence": f"{a['tool']}: {a['title']}"})
+        if added:
+            sc = iocs.setdefault("scoring", {"breakdown": [], "trust_reductions": [], "max": 10})
+            sc.setdefault("breakdown", []).extend({"points": a["points"], "reason": f"{a['tool']}: {a['title']}"}
+                                                  for a in run.alerts if a["points"])
+            sc["total"] = score
+            iocs["suspicion_score"] = score
+        _atomic_write(js, json.dumps(iocs, indent=2, ensure_ascii=False, default=str))
+    return score, added

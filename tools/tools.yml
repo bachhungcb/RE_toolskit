@@ -1,10 +1,21 @@
-# External tools run by the tool worker on artifact uploads (KAPE zip/tar,
-# .evtx, $MFT, registry hives). Only what is declared here can run: nothing
-# typed in the web UI becomes part of a command line.
+# External tools run by the tool worker. Only what is declared here can run:
+# nothing typed in the web UI becomes part of a command line.
+#
+# `kinds` says which samples a tool runs on (default: artifact):
+#   artifact  uploads of KAPE zip/tar, .evtx, $MFT, registry hives (the tools
+#             ARE the analysis)
+#   file      file samples, after the static engine: results are appended to
+#             its report/IOCs and alert points raise its score
+#   memory    memory dumps, after Volatility, same merge as above
+# `match_type` (regex) filters on the detected type: pe, office, script, elf,
+# unknown for files; memory for dumps.
 #
 # This folder is mounted read-only into the worker at /tools ({tools}).
 # Get the Eric Zimmerman tools with:  bash tools/fetch-ez.sh
 #
+# Output: files written into {out} (`outputs` globs), or the tool's standard
+# output saved with `stdout: name.json`. `parse: csv|json|none`; for one JSON
+# document use `rows_path` (dot path) to point at the list/dict of rows.
 # Placeholders: {tools} tools folder · {root} unpacked artifact · {out} output
 # folder for this tool · {input} one matched file (run: per_file) · {stem}
 # safe name of that file · {n} its index.
@@ -15,6 +26,7 @@
 tools:
   # ── Windows event logs ──────────────────────────────────────────────────
   - name: EvtxECmd
+    kinds: [artifact]
     description: Windows event logs (.evtx) with the bundled event maps
     match: ["*.evtx"]
     run: once
@@ -112,6 +124,7 @@ tools:
 
   # ── NTFS master file table ──────────────────────────────────────────────
   - name: MFTECmd
+    kinds: [artifact]
     description: NTFS $MFT (file system timeline)
     match: ["$mft", "mft", "*.mft"]
     run: per_file
@@ -161,6 +174,7 @@ tools:
   # Uses the Kroll batch file shipped with RECmd. Dirty hives are replayed with
   # their .LOG1/.LOG2 files when present; for a lone hive without logs add "--nl".
   - name: RECmd
+    kinds: [artifact]
     description: Registry hives (NTUSER.DAT, UsrClass.dat, SYSTEM, SOFTWARE, SAM, Amcache.hve)
     match: ["ntuser.dat", "usrclass.dat", "system", "software", "sam", "security", "default", "amcache.hve"]
     run: once
@@ -214,6 +228,7 @@ tools:
 
   # ── More examples (disabled) ────────────────────────────────────────────
   - name: LECmd
+    kinds: [artifact]
     enabled: false
     description: Shortcut files (.lnk)
     match: ["*.lnk"]
@@ -224,6 +239,7 @@ tools:
     ioc_columns: [Arguments, NetworkPath, TargetIDAbsolutePath]
 
   - name: AmcacheParser
+    kinds: [artifact]
     enabled: false
     description: Amcache.hve (program execution evidence)
     match: ["amcache.hve"]
@@ -232,3 +248,77 @@ tools:
     command: [dotnet, "{tools}/AmcacheParser/AmcacheParser.dll", -f, "{input}", -i, --csv, "{out}"]
     outputs: ["*.csv"]
     parse: csv
+
+  # ── Examples for file samples and memory dumps (disabled) ───────────────
+  # Standalone Linux builds: put the binary at tools/<name>/<name> (chmod +x).
+  - name: capa
+    enabled: false
+    kinds: [file]
+    match_type: '^(pe|elf)$'
+    description: Mandiant capa — capabilities of executables
+    run: per_file
+    max_files: 1
+    command: ["{tools}/capa/capa", -j, "{input}"]
+    stdout: capa.json
+    timeout: 600
+    outputs: ["capa.json"]
+    parse: json
+    rows_path: rules            # one row per matched rule: key = rule name, meta.namespace, meta.attack
+    alerts:
+      - title: Process injection capability
+        where: {key: 'inject'}
+        points: 2
+        mitre: [T1055, "Process Injection"]
+        show: [key, meta.namespace]
+      - title: Keylogging capability
+        where: {key: 'keystroke|keylog|log keystrokes'}
+        points: 2
+        mitre: [T1056.001, "Input Capture: Keylogging"]
+        show: [key, meta.namespace]
+      - title: File encryption capability (ransomware-like)
+        where: {key: 'encrypt.*(file|data)|ransom'}
+        points: 2
+        mitre: [T1486, "Data Encrypted for Impact"]
+        show: [key, meta.namespace]
+      - title: Anti-analysis techniques
+        where: {meta.namespace: '^anti-analysis'}
+        points: 1
+        mitre: [T1497, "Virtualization/Sandbox Evasion"]
+        show: [key, meta.namespace]
+      - title: Persistence capability
+        where: {meta.namespace: '^persistence'}
+        points: 2
+        mitre: [T1547, "Boot or Logon Autostart Execution"]
+        show: [key, meta.namespace]
+
+  - name: FLOSS
+    enabled: false
+    kinds: [file]
+    match_type: '^pe$'
+    description: Mandiant FLOSS — decoded / stack strings
+    run: per_file
+    max_files: 1
+    command: ["{tools}/floss/floss", -j, -q, "{input}"]
+    stdout: floss.json
+    timeout: 900
+    outputs: ["floss.json"]
+    parse: json
+    rows_path: strings.decoded_strings
+    ioc_columns: [string]
+    alerts:
+      - title: URL hidden in an obfuscated string
+        where: {string: 'https?://'}
+        points: 2
+        mitre: [T1027, "Obfuscated Files or Information"]
+        show: [string]
+
+  - name: bulk_extractor
+    enabled: false
+    kinds: [memory]
+    description: bulk_extractor — network/email artifacts carved from the dump (check flags for your version)
+    run: per_file
+    max_files: 1
+    command: ["{tools}/bulk_extractor/bulk_extractor", -x, all, -e, net, -e, email, -o, "{out}/be", "{input}"]
+    timeout: 3600
+    outputs: ["be/*.txt"]
+    parse: none

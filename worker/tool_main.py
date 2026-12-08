@@ -7,6 +7,7 @@ One job at a time by default: the EZ tools are CPU and memory hungry on big
 packages, and the VPS is shared with the other workers.
 """
 
+import json
 import os
 import shutil
 import time
@@ -19,7 +20,7 @@ JOB_TIMEOUT = int(os.environ.get("TOOLS_JOB_TIMEOUT", "7200"))
 WORK_DIR = os.environ.get("TOOLS_WORK_DIR", "/work")
 
 from toolrunner.config import ConfigError, load_tools  # noqa: E402
-from toolrunner.report import write_reports  # noqa: E402
+from toolrunner.report import merge_reports, write_reports  # noqa: E402
 from toolrunner.runner import ToolRun, match_files, run_tool  # noqa: E402
 from toolrunner.unpack import stage, walk  # noqa: E402
 
@@ -45,7 +46,7 @@ def run_artifact(job):
 
     print(f"\n{'=' * 60}\n  ARTIFACT TRIAGE — external tools\n  {name}\n{'=' * 60}")
     try:
-        tools = load_tools()
+        tools = load_tools(kind="artifact")
     except ConfigError as e:
         raise RuntimeError(f"tool configuration error: {e}")
     print(f"  {len(tools)} tool(s) enabled: {', '.join(t['name'] for t in tools) or 'none'}")
@@ -88,5 +89,61 @@ def run_artifact(job):
         shutil.rmtree(os.path.join(outdir, ".work"), ignore_errors=True)
 
 
+def _level(score):
+    return ("LOW" if score <= 2 else "MODERATE" if score <= 4 else "HIGH" if score <= 6 else "CRITICAL")
+
+
+def run_extend(job):
+    """Second stage for file samples and memory dumps: run the tools declared
+    for this kind on the sample and merge their results into the main report."""
+    os.nice(5)
+    sha = job["sha256"]
+    kind = job.get("kind") or "file"
+    name = job.get("filename") or sha
+    outdir = results_dir(sha)
+    with open(os.path.join(outdir, "summary.json"), encoding="utf-8") as f:
+        summary = json.load(f)
+    try:
+        tools = load_tools(kind=kind)
+    except ConfigError as e:
+        print(f"  ! external tools skipped: {e}")
+        return
+    file_type = summary.get("file_type", "")
+    root = os.path.join(WORK_DIR, sha)
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    try:
+        # The sample under its original name (tools may rely on the extension).
+        base = os.path.basename(name.replace("\\", "/")) or "sample.bin"
+        os.symlink(sample_path(sha), os.path.join(root, base if base not in (".", "..") else "sample.bin"))
+        files = list(walk(root))
+        plan = [(t, m) for t in tools if (m := match_files(t, files, file_type))]
+        if not plan:
+            print(f"  (no external tool configured for this {kind} sample)")
+            return
+        run = ToolRun(root, outdir, name)
+        for i, (t, m) in enumerate(plan, 1):
+            banner(f"EXTRA {i}/{len(plan)}: {t['name']}")
+            run.results.append(run_tool(run, t, m))
+        base_score = int(summary.get("score", 0))
+        score, added = merge_reports(run, base_score)
+        if added:
+            print(f"  Score {base_score} -> {score}/10 (+{added} from tool alerts)")
+            write_summary(sha, score, f"{_level(score)} — raised by external tools (was {summary.get('verdict', '')})",
+                          file_type)
+        else:
+            print("  No tool alert fired; score unchanged.")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(os.path.join(outdir, ".work"), ignore_errors=True)
+
+
+def run_job(job):
+    if job.get("stage") == "extend":
+        run_extend(job)
+    else:
+        run_artifact(job)
+
+
 if __name__ == "__main__":
-    serve("tools:queue", run_artifact, CONCURRENCY, JOB_TIMEOUT, "tool worker (external tools)")
+    serve("tools:queue", run_job, CONCURRENCY, JOB_TIMEOUT, "tool worker (external tools)")

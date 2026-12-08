@@ -76,6 +76,8 @@ services:
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       JOB_TIMEOUT: ${JOB_TIMEOUT:-600}
       JOB_MEM_MB: ${JOB_MEM_MB:-1024}
+      # Hand finished samples to the tool worker (tools.yml entries with kinds: [file]).
+      TOOLS_EXTEND: ${TOOLS_EXTEND:-1}
       # Rules are always read from /rules inside the container (see YARA_RULES_DIR).
       YARA_RULES: /rules
       VT_API_KEY: ${VT_API_KEY:-}
@@ -103,6 +105,8 @@ services:
       MEM_JOB_TIMEOUT: ${MEM_JOB_TIMEOUT:-7200}
       VOL_PLUGIN_TIMEOUT: ${VOL_PLUGIN_TIMEOUT:-1800}
       VOL_PARALLEL: ${VOL_PARALLEL:-3}
+      # Hand finished dumps to the tool worker (tools.yml entries with kinds: [memory]).
+      TOOLS_EXTEND: ${TOOLS_EXTEND:-1}
       # First folder must be writable: Volatility saves generated symbols there.
       VOL_SYMBOL_DIRS: /data/volcache/symbols;/opt/vol/symbols;/symbols-extra
       VOL_CACHE_DIR: /data/volcache

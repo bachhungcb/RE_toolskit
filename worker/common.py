@@ -25,6 +25,11 @@ import redis
 REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 EVENTS_KEY = "triage:events"
+TOOLS_QUEUE = "tools:queue"
+# After the main engine succeeds, hand the sample to the tool worker so the
+# external tools declared for this kind in tools.yml run on it too ("extend"
+# stage). The sample stays "running" until that stage reports done.
+TOOLS_EXTEND = os.environ.get("TOOLS_EXTEND", "0") == "1"
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -83,7 +88,8 @@ def _child(target, job):
     os.setpgrp()
     sha = job["sha256"]
     r = redis.Redis.from_url(REDIS_URL)
-    out = RedisLog(r, sha)
+    # Continue the sample's log (a later stage appends to the same log).
+    out = RedisLog(r, sha, r.llen(f"log:{sha}"))
     sys.stdout = sys.stderr = out
     code = 1
     try:
@@ -103,6 +109,16 @@ def _child(target, job):
 def _finish(r, job, exitcode, reason=None):
     sha = job["sha256"]
     summary = os.path.join(results_dir(sha), "summary.json")
+    extend_stage = job.get("stage") == "extend"
+    if exitcode == 0 and os.path.isfile(summary) and TOOLS_EXTEND and not extend_stage:
+        r.lpush(TOOLS_QUEUE, json.dumps({**job, "stage": "extend"}))
+        print(f"[next] {sha} -> external tools stage", flush=True)
+        return
+    if extend_stage and exitcode != 0 and os.path.isfile(summary):
+        # The main analysis is complete; a failing extra tool must not discard it.
+        RedisLog(r, sha, r.llen(f"log:{sha}")).emit(
+            f"[worker] external tools stage failed ({reason or f'exit code {exitcode}'}); main results kept")
+        exitcode = 0
     if exitcode == 0 and os.path.isfile(summary):
         with open(summary, encoding="utf-8") as f:
             push_event(r, sha, "done", summary=json.load(f))
@@ -174,7 +190,8 @@ def serve(queue_key, target, concurrency, timeout, banner):
         if not os.path.isfile(sample_path(sha)):
             push_event(r, sha, "error", error="sample file missing")
             continue
-        push_event(r, sha, "running")
+        if job.get("stage") != "extend":
+            push_event(r, sha, "running")
         p = ctx.Process(target=_child, args=(target, job), daemon=True)
         p.start()
         running[sha] = (p, time.time(), job)
