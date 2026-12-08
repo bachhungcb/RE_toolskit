@@ -90,7 +90,9 @@ label.chk select { padding: 3px 6px; }
 /* ---------- top bar ---------- */
 .topbar { background: var(--panel); border-bottom: 1px solid var(--line); }
 .topbar .wrap { padding-top: 10px; padding-bottom: 10px; }
-.brand { font-weight: 700; color: var(--text); font-size: 15px; }
+.brand { font-weight: 700; color: var(--text); font-size: 16px; }
+.brand:hover { text-decoration: none; }
+.brand span { color: var(--accent); }
 .nav { display: flex; gap: 4px; }
 .nav a { color: var(--muted); padding: 6px 10px; border-radius: 6px; }
 .nav a:hover { color: var(--text); text-decoration: none; background: var(--panel-2); }
@@ -109,6 +111,10 @@ label.chk select { padding: 3px 6px; }
 .badge.bad { border-color: var(--bad); }
 .badge.bad > span:first-child { color: var(--bad); }
 .badge.muted { color: var(--muted); }
+.badge.plain.good { color: var(--good); }
+.badge.plain.warn { color: var(--warn); }
+.badge.plain.bad { color: var(--bad); }
+.badge.plain { font-weight: 600; }
 .badge.pulse { border-color: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .badge.pulse { animation: none; } }

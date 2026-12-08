@@ -21,19 +21,24 @@ export function Panel({ title, actions, children, className }: {
   );
 }
 
-/** Severity pill: always icon + text, never color alone. */
-export function SeverityBadge({ severity, children }: { severity: Severity; children?: ReactNode }) {
+/**
+ * Severity pill. The text always carries the meaning; `plain` drops the icon and
+ * colors the text instead (used in the dense sample list).
+ */
+export function SeverityBadge({ severity, plain, children }: { severity: Severity; plain?: boolean; children?: ReactNode }) {
+  const label = children ?? SEVERITY_LABEL[severity];
+  if (plain) return <span className={`badge plain ${severity}`}>{label}</span>;
   const icon = severity === 'bad' ? '●' : severity === 'warn' ? '▲' : severity === 'good' ? '✓' : '○';
   return (
     <span className={`badge ${severity}`}>
-      <span aria-hidden>{icon}</span> {children ?? SEVERITY_LABEL[severity]}
+      <span aria-hidden>{icon}</span> {label}
     </span>
   );
 }
 
-export function ScoreBadge({ score }: { score: number | null }) {
+export function ScoreBadge({ score, plain }: { score: number | null; plain?: boolean }) {
   if (score == null) return <span className="muted">—</span>;
-  return <SeverityBadge severity={scoreSeverity(score)}>{score}/10</SeverityBadge>;
+  return <SeverityBadge severity={scoreSeverity(score)} plain={plain}>{score}/10</SeverityBadge>;
 }
 
 export function StatTile({ label, value, hint, tone }: {

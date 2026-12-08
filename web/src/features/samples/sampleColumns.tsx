@@ -7,8 +7,8 @@ import type { Sample } from '@/lib/types';
 export const KIND_LABEL: Record<Sample['kind'], string> = { file: 'file', memory: 'memory dump', artifact: 'artifact' };
 
 export function StatusCell({ s }: { s: Sample }) {
-  if (s.status === 'done') return <SeverityBadge severity={scoreSeverity(s.score)}>{s.verdict?.split(' — ')[0] ?? 'xong'}</SeverityBadge>;
-  if (s.status === 'error') return <SeverityBadge severity="bad">lỗi</SeverityBadge>;
+  if (s.status === 'done') return <SeverityBadge plain severity={scoreSeverity(s.score)}>{s.verdict?.split(' — ')[0] ?? 'xong'}</SeverityBadge>;
+  if (s.status === 'error') return <SeverityBadge plain severity="bad">lỗi</SeverityBadge>;
   return <span className="badge pulse">{s.status === 'queued' ? 'đang chờ' : 'đang chạy'}</span>;
 }
 
@@ -41,7 +41,7 @@ export const sampleColumns: Columns<Sample> = [
     accessorKey: 'score',
     header: 'Điểm',
     sortUndefined: 'last',
-    cell: ({ row }) => <ScoreBadge score={row.original.status === 'done' ? row.original.score : null} />,
+    cell: ({ row }) => <ScoreBadge plain score={row.original.status === 'done' ? row.original.score : null} />,
   },
   { accessorKey: 'status', header: 'Trạng thái', cell: ({ row }) => <StatusCell s={row.original} /> },
   {
