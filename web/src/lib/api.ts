@@ -92,6 +92,48 @@ export function uploadSample<T>(
   });
 }
 
+/**
+ * PUT a blob with upload progress. fetch() cannot report upload progress, so
+ * this uses XHR; network failures reject (retryable), HTTP errors resolve.
+ */
+function putWithProgress(
+  url: string,
+  body: Blob,
+  signal: AbortSignal | undefined,
+  onBytes: (loaded: number) => void,
+): Promise<{ ok: boolean; status: number; error: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new ApiError(0, 'đã tạm dừng'));
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    xhr.open('PUT', url);
+    xhr.setRequestHeader('X-Requested-With', CSRF['X-Requested-With']);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => onBytes(e.loaded);
+    xhr.onload = () => {
+      cleanup();
+      let error = xhr.statusText;
+      try {
+        error = (JSON.parse(xhr.responseText) as { error?: string }).error || error;
+      } catch {
+        /* not JSON */
+      }
+      resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, error });
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error('network error'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new ApiError(0, 'đã tạm dừng'));
+    };
+    xhr.send(body);
+  });
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface ChunkedOptions {
@@ -141,27 +183,42 @@ export async function uploadChunked<T>(file: File, opts: ChunkedOptions): Promis
   const todo: number[] = [];
   for (let i = 0; i < total; i++) if (!done.has(i)) todo.push(i);
 
+  // Progress counts bytes the browser has actually handed to the network,
+  // including the in-flight part of every parallel chunk, so the bar moves
+  // continuously instead of jumping one chunk (32 MB) at a time.
   let sent = 0;
   for (const i of done) sent += lenOf(i);
-  const startBytes = sent;
+  const inflight = new Map<number, number>();
   const started = performance.now();
-  const report = () => {
-    const secs = (performance.now() - started) / 1000;
-    onProgress?.(sent / file.size, secs > 0.5 ? (sent - startBytes) / secs : 0);
+  // Speed over a sliding window: reacts to changing bandwidth, no early spikes.
+  const samples: [number, number][] = [];
+  let shown = 0;
+  let lastReport = 0;
+  const report = (force = false) => {
+    const now = performance.now();
+    if (!force && now - lastReport < 100) return; // ~10 updates/s is plenty
+    lastReport = now;
+    let bytes = sent;
+    for (const b of inflight.values()) bytes += b;
+    samples.push([now, bytes]);
+    while (samples.length > 2 && now - samples[0][0] > 5000) samples.shift();
+    const [t0, b0] = samples[0];
+    const speed = now - started > 1000 && now > t0 ? ((bytes - b0) * 1000) / (now - t0) : 0;
+    // A retried chunk restarts from zero; never move the bar backwards.
+    shown = Math.max(shown, bytes / file.size);
+    onProgress?.(shown, Math.max(0, speed));
   };
-  report();
+  report(true);
 
   const putChunk = async (i: number) => {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw new ApiError(0, 'đã tạm dừng');
       try {
-        const res = await fetch(`/api/uploads/${id}?index=${i}`, {
-          method: 'PUT',
-          headers: { ...CSRF, 'Content-Type': 'application/octet-stream' },
-          body: file.slice(i * chunk, i * chunk + lenOf(i)),
-          credentials: 'same-origin',
-          signal,
+        const res = await putWithProgress(`/api/uploads/${id}?index=${i}`, file.slice(i * chunk, i * chunk + lenOf(i)), signal, (b) => {
+          inflight.set(i, b);
+          report();
         });
+        inflight.delete(i);
         if (res.ok) return;
         if (res.status === 429) {
           // Too far ahead of a slow chunk: wait without counting a failure.
@@ -171,10 +228,11 @@ export async function uploadChunked<T>(file: File, opts: ChunkedOptions): Promis
         }
         if (res.status === 401) onUnauthorized();
         if (res.status === 404) localStorage.removeItem(key);
-        const err = await errorFrom(res);
+        const err = new ApiError(res.status, res.error);
         if (res.status < 500 && res.status !== 400) throw err;
         throw new Error(err.message);
       } catch (e) {
+        inflight.delete(i);
         if (e instanceof ApiError || signal?.aborted || attempt >= 6) throw e;
         await sleep(Math.min(30_000, 1000 * 2 ** attempt));
       }
@@ -195,7 +253,7 @@ export async function uploadChunked<T>(file: File, opts: ChunkedOptions): Promis
         throw e;
       }
       sent += lenOf(i);
-      report();
+      report(true);
     }
   };
   const lanes = Math.max(1, Math.min(8, Math.floor(parallel)));
