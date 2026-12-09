@@ -482,7 +482,7 @@ class ReportMixin:
 
     def _behavior_report_lines(self) -> list:
         """Markdown for section 3b (behavior rules)."""
-        L = ["## 3b. Hành vi mã độc (Practical Malware Analysis ch. 11)", ""]
+        L = ["## 3b. Hành vi mã độc", ""]
         if not self.behaviors:
             L += ["Không rule hành vi nào khớp (downloader/launcher, backdoor/reverse shell, credential "
                   "stealer, persistence, privilege escalation, rootkit/hooking).", ""]
