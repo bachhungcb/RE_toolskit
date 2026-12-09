@@ -4,6 +4,7 @@ import { SeverityBadge } from '@/components/ui';
 import { fmtSize, mitreUrl, type Severity } from '@/lib/format';
 import { CopyButton } from '@/components/ui';
 import type {
+  BehaviorHit,
   FileHash,
   FileIoc,
   MitreTechnique,
@@ -14,6 +15,7 @@ import type {
   ServiceIoc,
   ToolAlert,
   ToolResult,
+  ProcessContext,
 } from '@/lib/types';
 
 const CONF: Record<string, Severity> = { high: 'bad', medium: 'warn', low: 'good' };
@@ -146,6 +148,54 @@ export const mitreColumns: Columns<MitreTechnique> = [
     enableSorting: false,
     cell: ({ getValue }) => <span className="small break">{text(getValue())}</span>,
   },
+];
+
+export const behaviorColumns: Columns<BehaviorHit> = [
+  {
+    id: 'points',
+    accessorFn: (b) => b.points_applied ?? b.points ?? 0,
+    header: 'Điểm',
+    cell: ({ row }) => {
+      const p = row.original.points_applied ?? row.original.points ?? 0;
+      return <SeverityBadge severity={p >= 3 ? 'bad' : p >= 2 ? 'warn' : 'muted'}>+{p}</SeverityBadge>;
+    },
+  },
+  { accessorKey: 'family', header: 'Nhóm', cell: ({ getValue }) => <span className="nowrap">{String(getValue())}</span> },
+  {
+    accessorKey: 'title',
+    header: 'Hành vi',
+    cell: ({ row }) => (
+      <span>
+        <strong>{row.original.title}</strong> <span className="mono small muted">{row.original.id}</span>
+        {row.original.detail ? <div className="small muted">{row.original.detail}</div> : null}
+      </span>
+    ),
+  },
+  {
+    id: 'evidence',
+    accessorFn: (b) => b.evidence.join('; '),
+    header: 'Bằng chứng',
+    enableSorting: false,
+    cell: ({ getValue }) => <span className="mono small break">{String(getValue())}</span>,
+  },
+  {
+    id: 'functions',
+    accessorFn: (b) => (b.ida_functions ?? []).join(', '),
+    header: 'Hàm (IDA)',
+    enableSorting: false,
+    cell: ({ getValue }) => <span className="mono small break">{text(getValue())}</span>,
+  },
+  {
+    id: 'mitre',
+    accessorFn: (b) => b.mitre?.[0] ?? '',
+    header: 'MITRE',
+    cell: ({ row }) => (row.original.mitre ? <MitreLink id={row.original.mitre[0]} /> : <span className="muted">—</span>),
+  },
+];
+
+export const processContextColumns: Columns<ProcessContext> = [
+  { accessorKey: 'name', header: 'Tiến trình', cell: ({ getValue }) => <span className="mono">{String(getValue())}</span> },
+  { id: 'behavior', accessorFn: (p) => p.behavior ?? '', header: 'Liên quan', cell: ({ getValue }) => text(getValue()) },
 ];
 
 export const alertColumns: Columns<ToolAlert> = [

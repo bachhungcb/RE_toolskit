@@ -77,6 +77,23 @@ Tùy chọn:
 Sao lưu: thư mục `./data` (DB SQLite ở `data/db/app.db`, mẫu, kết quả). Với SQLite đang chạy, dùng
 `sqlite3 data/db/app.db ".backup backup.db"` hoặc Litestream.
 
+## Rule hành vi (Practical Malware Analysis chương 11)
+
+Package `worker/behaviors` (Python thuần, dùng chung cho `worker` và `idaworker`) chứa các rule kết hợp import, export, chuỗi và đặc điểm PE thành **hành vi**:
+
+| Nhóm | Rule (ví dụ bằng chứng) |
+|---|---|
+| Downloader / Launcher | `URLDownloadToFile` + `WinExec`/`CreateProcess`; đọc HTTP → ghi file → chạy; resource → ghi file → chạy |
+| Backdoor / Reverse shell | socket + connect + `CreateProcess` + `cmd.exe`; bản đa luồng `CreatePipe` + `CreateThread` + `PeekNamedPipe`; bind shell; lệnh `nc ... -e cmd.exe` |
+| Credential stealer | GINA interceptor (DLL export ≥5 hàm `Wlx*`, `msgina.dll`, `GinaDLL`, chuỗi `U: %s D: %s P: %s`); hash dumping kiểu pwdump (`samsrv.dll`, `SamIConnect`, `SamrQueryInformationUser`, `SamIGetPrivateData`, `SystemFunction025/027`, export `GetHash`) và whosthere (`LsaEnumerateLogonSessions` + `msv1_0`, `NlpGetPrimaryCredential`, export `TestDump`); mở `lsass.exe` để inject/đọc/dump; keylogger polling (`GetAsyncKeyState` + `GetForegroundWindow` + `GetWindowText`), hooking (`SetWindowsHookEx` + dịch phím) và chuỗi phím `[Up]`, `[Num Lock]`... |
+| Persistence | Run/RunOnce + API ghi registry; `AppInit_DLLs`; `Winlogon\Notify` / Userinit / Shell; SvcHost DLL (`ServiceDll`, `svchost -k`, export `ServiceMain`); trojanized DLL (entry point `jmp` sang section khác bắt đầu bằng `pusha`); DLL load-order hijacking (DLL không ký mang tên DLL hệ thống, forward export hoặc nạp bản thật từ System32) |
+| Privilege escalation | `SeDebugPrivilege` + `AdjustTokenPrivileges` (hoặc `RtlAdjustPrivilege`); các privilege nhạy cảm khác |
+| Rootkit / Hooking | IAT hooking (`ImageDirectoryEntryToData` + `VirtualProtect`); inline hooking (`VirtualProtect` + `GetProcAddress` + `FlushInstructionCache`, hoặc IDA thấy lệnh ghi `0xE9` vào bộ nhớ); Detours/MinHook; resolve hàm dùng để ẩn file/tiến trình + đổi quyền trang |
+
+API resolve lúc chạy (`GetProcAddress("SamIGetPrivateData")`) được tính từ chuỗi và ghi `(runtime)`. Mỗi rule có điểm riêng, tổng điểm hành vi tối đa `BEHAVIOR_MAX_POINTS = 6` (`worker/triage/behavior_analyzer.py`); file có chữ ký hợp lệ của publisher tin cậy vẫn được liệt kê nhưng không cộng điểm. Kết quả nằm ở mục **3b** của báo cáo, trong `IOCs_<file>.json` (`behaviors`, `alerts` với tool `Behavior rules (PMA ch.11)`, `process_context`, `mitre_attck`, mô tả persistence của khóa registry) và tab IOC trên web. Stage IDA chạy lại cùng rule trên bằng chứng có xref từ code, ghi tên hàm liên quan (`ida_functions`) và +1 điểm (trong `IDA_MAX_POINTS`) cho hành vi mà phân tích import không thấy.
+
+Thêm rule: thêm một mục vào `RULES` trong `worker/behaviors/rules.py` (cú pháp điều kiện ghi ở đầu file).
+
 ## Phân tích memory dump Windows (Volatility 3)
 
 Trên trang chủ chọn tab **Memory dump (Windows)**. Worker riêng `memworker` chạy Volatility 3 hoàn toàn offline, mỗi lần 1 dump (container giới hạn 4 GB RAM, 2 CPU), các plugin: `windows.info`, `pslist`, `psscan`, `pstree`, `cmdline`, `malfind`, `dlllist`, `netscan`, `svcscan`, `handles` (chỉ cho tiến trình bị gắn cờ). Kết quả vẫn là `malware_report_<file>.md` + `IOCs_<file>.json` (thêm `processes`, `services`), và JSON thô của từng plugin `vol_<plugin>.json`.
@@ -158,7 +175,7 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 
 ```
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
-worker/    Worker Python: triage (file mẫu), memtriage (memory dump, Volatility 3), idatriage (IDA Pro headless), toolrunner (tool ngoài cho artifact)
+worker/    Worker Python: triage (file mẫu), behaviors (rule hành vi PMA ch.11, dùng chung), memtriage (memory dump, Volatility 3), idatriage (IDA Pro headless), toolrunner (tool ngoài cho artifact)
 tools/     tools.yml (khai báo tool + luật cảnh báo), fetch-ez.sh; binary của tool không đưa vào git
 web/       React SPA (src/app, src/features/{auth,samples,iocs,ida}, src/components, src/hooks)
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS

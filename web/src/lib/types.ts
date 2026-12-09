@@ -120,6 +120,30 @@ export interface MitreTechnique {
   evidence?: string;
 }
 
+/** Behavior rule hit (worker/behaviors, Practical Malware Analysis ch. 11). */
+export interface BehaviorHit {
+  id: string;
+  family: string;
+  title: string;
+  detail?: string;
+  mitre: MitreRef;
+  points?: number;
+  points_applied?: number;
+  evidence: string[];
+  apis?: string[];
+  note?: string;
+  /** Functions IDA tied to the behavior (IDA stage). */
+  ida_functions?: string[];
+  source?: string;
+}
+
+/** Process names a behavior points at (lsass.exe, winlogon.exe ...). */
+export interface ProcessContext {
+  name: string;
+  behavior?: string;
+  standalone_ioc?: boolean;
+}
+
 export interface ToolAlert {
   tool: string;
   title: string;
@@ -163,6 +187,8 @@ export interface Iocs {
   services?: ServiceIoc[];
   mitre_attck?: MitreTechnique[];
   alerts?: ToolAlert[];
+  behaviors?: BehaviorHit[];
+  process_context?: ProcessContext[];
   tools?: ToolResult[];
   scoring?: Scoring;
   /** Summary written by the IDA Pro stage (details in ida_analysis.json). */

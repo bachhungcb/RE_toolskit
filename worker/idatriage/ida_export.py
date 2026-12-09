@@ -192,6 +192,7 @@ def scan_functions(cfg, api_idx, str_by_ea, peb_res):
             "lib": bool(f.flags & ida_funcs.FUNC_LIB), "thunk": bool(f.flags & ida_funcs.FUNC_THUNK),
             "callers": 0, "callees": set(), "apis": set(), "categories": collections.Counter(),
             "strings": [], "xor": 0, "special": collections.Counter(), "peb": 0, "insns": 0,
+            "hook_patch": 0,
         }
         info["callers"] = sum(1 for _ in idautils.CodeRefsTo(start, 0))
         if info["lib"] or info["thunk"]:
@@ -206,6 +207,8 @@ def scan_functions(cfg, api_idx, str_by_ea, peb_res):
                     info["xor"] += 1
             elif mnem in special:
                 info["special"][mnem] += 1
+            elif mnem == "mov" and is_hook_patch(head):
+                info["hook_patch"] += 1
             elif mnem == "int" and idc.get_operand_value(head, 0) in (0x2D, 3):
                 info["special"]["int3"] += 1
             if peb_res and mnem in ("mov", "lea", "cmp", "movzx"):
@@ -239,6 +242,19 @@ def scan_functions(cfg, api_idx, str_by_ea, peb_res):
     return funcs
 
 
+# Immediates written to memory when overwriting an API prologue (PMA ch. 11
+# inline hooking): E9 = jmp rel32, FF 25 = jmp [rip+0] (x64), 48 B8 = mov rax, imm64.
+HOOK_IMMS = (0xE9, 0x25FF, 0xB848)
+MEM_OPS = (idc.o_mem, idc.o_phrase, idc.o_displ)
+
+
+def is_hook_patch(head):
+    """mov byte/word ptr [mem], 0E9h | 25FFh | 0B848h."""
+    if idc.get_operand_type(head, 1) != idc.o_imm or idc.get_operand_type(head, 0) not in MEM_OPS:
+        return False
+    return (idc.get_operand_value(head, 1) & 0xFFFFFFFF) in HOOK_IMMS
+
+
 def score_function(info, cfg, str_flags):
     if info["lib"] or info["thunk"]:
         return 0, []
@@ -263,6 +279,9 @@ def score_function(info, cfg, str_flags):
     if info["peb"]:
         score += 3
         why.append("PEB access (fs:30h / gs:60h)")
+    if info["hook_patch"]:
+        score += 3
+        why.append("writes a JMP opcode to memory (inline hook patch) x%d" % info["hook_patch"])
     return score, why
 
 
@@ -405,6 +424,8 @@ def main():
     for i in user_funcs:
         if i["special"] or i["peb"]:
             anti_insns.append({"func": i["name"], "ea": hx(i["ea"]), "special": dict(i["special"]), "peb": i["peb"]})
+    hook_patches = sorted(({"func": i["name"], "ea": hx(i["ea"]), "count": i["hook_patch"]}
+                           for i in user_funcs if i["hook_patch"]), key=lambda d: -d["count"])[:30]
     xor_funcs = sorted(({"func": i["name"], "ea": hx(i["ea"]), "xor": i["xor"], "size": i["size"]}
                         for i in user_funcs if i["xor"] >= 3), key=lambda d: -d["xor"])[:30]
 
@@ -437,6 +458,7 @@ def main():
         "dynamic_apis": dynamic,
         "anti_analysis": {"instructions": anti_insns, "strings": anti_strings},
         "xor_functions": xor_funcs,
+        "hook_patches": hook_patches,
         "key_functions": key_out,
         "functions": func_rows,
         "strings": strs_sorted,

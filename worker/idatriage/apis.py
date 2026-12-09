@@ -2,7 +2,8 @@
 API / instruction knowledge base used by the IDA stage.
 
 Categories follow Practical Malware Analysis (ch. 7 "Analyzing malicious
-Windows programs", ch. 11-12 behavior/covert launching, ch. 13 data encoding,
+Windows programs", ch. 11-12 behavior/covert launching (the ch. 11 behavior
+rules themselves live in the shared `behaviors` package), ch. 13 data encoding,
 ch. 14 network signatures, ch. 16-17 anti-debugging / anti-VM) and the
 project's malware-analysis-SKILL.md. Names are base names: the A/W suffix,
 leading underscores, "__imp_" and "@N" stdcall decorations are stripped
@@ -33,7 +34,7 @@ CATEGORIES = {
         "mitre": ("T1056.001", "Keylogging"), "weight": 3, "high_risk": True,
         "apis": ["SetWindowsHookEx", "UnhookWindowsHookEx", "CallNextHookEx", "GetAsyncKeyState", "GetKeyState",
                  "GetKeyboardState", "MapVirtualKey", "RegisterRawInputDevices", "GetRawInputData",
-                 "AttachThreadInput"],
+                 "AttachThreadInput", "GetKeyNameText", "ToAscii", "ToAsciiEx", "ToUnicode", "ToUnicodeEx"],
     },
     "Screen / Clipboard Capture": {
         "mitre": ("T1113", "Screen Capture"), "weight": 2, "high_risk": False,
@@ -96,13 +97,29 @@ CATEGORIES = {
         "mitre": ("T1134", "Access Token Manipulation"), "weight": 2, "high_risk": True,
         "apis": ["AdjustTokenPrivileges", "LookupPrivilegeValue", "OpenProcessToken", "OpenThreadToken",
                  "ImpersonateLoggedOnUser", "DuplicateToken", "DuplicateTokenEx", "SetTokenInformation",
-                 "SetThreadToken", "setuid", "setgid"],
+                 "SetThreadToken", "RtlAdjustPrivilege", "setuid", "setgid"],
     },
     "Credential Access": {
         "mitre": ("T1003", "OS Credential Dumping"), "weight": 3, "high_risk": True,
         "apis": ["MiniDumpWriteDump", "LsaEnumerateLogonSessions", "LsaGetLogonSessionData",
                  "LsaRetrievePrivateData", "SamIConnect", "SamrQueryInformationUser", "CredEnumerate",
-                 "CredRead", "CryptUnprotectData", "LogonUser", "NetUserEnum"],
+                 "CredRead", "CryptUnprotectData", "LogonUser", "NetUserEnum",
+                 # PMA ch. 11: pwdump (samsrv.dll / advapi32 SystemFunction025/027), whosthere (msv1_0)
+                 "SamIGetPrivateData", "SamrOpenDomain", "SamrOpenUser", "SamrEnumerateUsersInDomain",
+                 "SamIFree_SAMPR_USER_INFO_BUFFER", "SystemFunction025", "SystemFunction027",
+                 "LsaIOpenPolicyTrusted", "LsarOpenPolicy", "LsarQueryInformationPolicy",
+                 "NlpGetPrimaryCredential"],
+    },
+    "Reverse Shell / Pipes": {
+        "mitre": ("T1059.003", "Windows Command Shell"), "weight": 1, "high_risk": False,
+        "apis": ["CreatePipe", "PeekNamedPipe", "CreateNamedPipe", "ConnectNamedPipe", "SetHandleInformation",
+                 "DuplicateHandle", "WSADuplicateSocket"],
+    },
+    "Hooking (IAT / inline)": {
+        "mitre": ("T1014", "Rootkit"), "weight": 2, "high_risk": True,
+        "apis": ["ImageDirectoryEntryToData", "ImageDirectoryEntryToDataEx", "RtlImageDirectoryEntryToData",
+                 "FlushInstructionCache", "DetourAttach", "DetourDetach", "DetourTransactionBegin",
+                 "DetourTransactionCommit", "MH_CreateHook", "MH_EnableHook", "MH_Initialize", "Mhook_SetHook"],
     },
     "Network (WinINet / WinHTTP)": {
         "mitre": ("T1071.001", "Web Protocols"), "weight": 2, "high_risk": False,

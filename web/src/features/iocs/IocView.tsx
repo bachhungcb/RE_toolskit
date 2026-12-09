@@ -5,6 +5,8 @@ import { CopyButton, Panel } from '@/components/ui';
 import type { Iocs } from '@/lib/types';
 import {
   alertColumns,
+  behaviorColumns,
+  processContextColumns,
   fileColumns,
   hashColumns,
   mitreColumns,
@@ -35,7 +37,14 @@ export function IocView({ iocs, sha }: { iocs: Iocs; sha: string }) {
   const sections = useMemo(
     () =>
       [
-        section({ key: 'alerts', title: 'Cảnh báo từ tool ngoài', rows: iocs.alerts, columns: alertColumns }),
+        section({ key: 'behaviors', title: 'Hành vi (PMA ch.11)', rows: iocs.behaviors, columns: behaviorColumns }),
+        section({ key: 'alerts', title: 'Cảnh báo (rule & tool)', rows: iocs.alerts, columns: alertColumns }),
+        section({
+          key: 'process_context',
+          title: 'Tiến trình liên quan',
+          rows: iocs.process_context,
+          columns: processContextColumns,
+        }),
         section({ key: 'network', title: 'Mạng', rows: iocs.network, columns: networkColumns }),
         section({ key: 'processes', title: 'Tiến trình đáng ngờ', rows: iocs.processes, columns: processColumns }),
         section({ key: 'hashes', title: 'Hash file tiến trình', rows: iocs.hashes, columns: hashColumns }),

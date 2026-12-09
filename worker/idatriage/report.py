@@ -12,6 +12,7 @@ import json
 import os
 import re
 
+from behaviors import PERSISTENCE_REGISTRY_HINTS, canon_api, collect_evidence, evaluate, process_context
 from idatriage import VERSION
 from idatriage.apis import CATEGORIES, SPECIAL_INSNS
 
@@ -32,8 +33,7 @@ WINPATH_RE = re.compile(r"(?:[A-Za-z]:\\|%(?:TEMP|APPDATA|LOCALAPPDATA|PROGRAMDA
 UNIXPATH_RE = re.compile(r"(?:^|\s)(/(?:tmp|var|etc|usr|home|opt|dev/shm|proc|root|lib/systemd)/[^\s\x00]{2,150})")
 MUTEX_RE = re.compile(r"(?:Global|Local)\\[A-Za-z0-9_\-{}.]{4,}|\\BaseNamedObjects\\[^\s\x00]+")
 PIPE_RE = re.compile(r"\\\\\.\\pipe\\[^\s\x00]{2,100}", re.I)
-PERSIST_HINTS = ("\\run", "\\runonce", "\\services\\", "\\winlogon", "image file execution options",
-                 "\\appinit_dlls", "\\shell\\open\\command", "\\explorer\\shell folders")
+PERSIST_HINTS = PERSISTENCE_REGISTRY_HINTS
 DLL_LIKE = (".dll", ".exe", ".sys", ".pdb", ".h", ".cpp", ".c", ".lib")
 
 
@@ -170,12 +170,73 @@ def anti_analysis(data):
     return list(found.values())
 
 
-def build_alerts(caps, anti, data):
+def behaviors(data, iocs):
+    """Behavior rules (PMA ch. 11, shared `behaviors` package) on code-level
+    evidence: imports that code references, APIs resolved at runtime,
+    strings with xrefs and exports; each hit names the functions involved."""
+    iocs = iocs or {}
+    called = [i["name"] for i in data.get("imports", []) if i.get("refs")]
+    called += [a["api"] for a in data.get("suspicious_apis", []) if a.get("callers")]
+    strs = [s for s in data.get("strings", []) if s.get("xref_count")]
+    values = [s["value"] for s in strs]
+    exports = [e.get("name") for e in data.get("entry_points", []) if e.get("name")]
+    facts = set()
+    pe_type = (iocs.get("pe_metadata") or {}).get("type", "")
+    if pe_type.endswith("DLL") or "dll" in (data.get("meta", {}).get("file_format") or "").lower():
+        facts.add("is_dll")
+    sig = iocs.get("digital_signature") or {}
+    trusted = bool(sig.get("valid") and sig.get("trusted_publisher"))
+    if not trusted:
+        facts.add("untrusted")
+    if data.get("hook_patches"):
+        facts.add("hook_patch_bytes")
+    # Entry-point facts come from the main engine (pefile) when it fired them.
+    for b in iocs.get("behaviors", []):
+        if b.get("id") == "PMA11-TROJANIZED":
+            facts.update(("ep_jmp_pusha", "ep_jmp_other_section"))
+    filename = (iocs.get("sample_info") or {}).get("filename", "")
+    ev = collect_evidence(called, values, exports, facts, filename)
+    hits = evaluate(ev, trusted=trusted)
+
+    rows = data.get("functions", [])
+    for h in hits:
+        want = {canon_api(a) for a in h["apis"]}
+        funcs = []
+        if want:
+            need = min(2, len(want))
+            scored = []
+            for r in rows:
+                got = want & {canon_api(a) for a in r.get("apis", [])}
+                if len(got) >= need:
+                    scored.append((-len(got), r["name"]))
+            funcs = [n for _, n in sorted(scored)[:6]]
+        quoted = [e.strip("'") for e in h["evidence"] if e.startswith("'")]
+        for q in quoted:
+            for s in strs:
+                if q and q.lower() in s["value"].lower():
+                    funcs += [x for x in s.get("xrefs", []) if x not in funcs]
+                    break
+        if "hook_patch_bytes" in ev["facts"] and h["id"] in ("PMA11-INLINE-HOOK", "PMA11-ROOTKIT-HIDE"):
+            funcs += [p["func"] for p in data["hook_patches"][:5] if p["func"] not in funcs]
+        h["functions"] = funcs[:10]
+    return hits, process_context(hits, values)
+
+
+def build_alerts(caps, anti, data, behavior_hits=(), known_behaviors=()):
     """Alerts in the toolrunner shape so the web UI's alert table shows them.
     Points: +1 per high-risk capability only reachable through dynamic
     resolution (invisible to the import-table scoring), +1 for anti-analysis
     instruction evidence. Capped by the caller (IDA_MAX_POINTS)."""
     alerts = []
+    # Behavior rules first: +1 for a behavior the main engine did not see
+    # (e.g. found only through runtime-resolved APIs or code-referenced strings).
+    for h in behavior_hits:
+        new = h["id"] not in known_behaviors
+        alerts.append({"tool": TOOL, "title": f"Behavior ({h['family']}): {h['title']}",
+                       "points": 1 if (new and h["points"]) else 0, "count": len(h["functions"]) or 1,
+                       "mitre": h["mitre"],
+                       "examples": [{"function": f} for f in h["functions"][:5]] or
+                                   [{"function": "—", "evidence": "; ".join(h["evidence"][:3])}]})
     for c in caps:
         dyn_only = c["dynamic_apis"] and not c["apis"]
         pts = 1 if (c["high_risk"] and c["dynamic_apis"]) else 0
@@ -189,6 +250,11 @@ def build_alerts(caps, anti, data):
                        "points": 1 if i == 0 and a["label"] != "VM / sandbox / analysis-tool strings" else 0,
                        "count": len(a["functions"]), "mitre": a["mitre"],
                        "examples": [{"function": f} for f in a["functions"][:5]]})
+    if data.get("hook_patches"):
+        hp = data["hook_patches"]
+        alerts.append({"tool": TOOL, "title": "Inline hook patch: JMP opcode written to memory", "points": 0,
+                       "count": len(hp), "mitre": ["T1014", "Rootkit"],
+                       "examples": [{"function": f"{x['func']} ({x['count']}×)"} for x in hp[:5]]})
     if data.get("xor_functions"):
         top = data["xor_functions"][:5]
         alerts.append({"tool": TOOL, "title": "Possible XOR encoding loops", "points": 0,
@@ -197,7 +263,7 @@ def build_alerts(caps, anti, data):
     return alerts
 
 
-def summarize(data, caps, anti):
+def summarize(data, caps, anti, beh=()):
     m = data.get("meta", {})
     return {
         "version": VERSION,
@@ -207,6 +273,8 @@ def summarize(data, caps, anti):
         "stats": data.get("stats", {}),
         "capabilities": caps,
         "anti_analysis": anti,
+        "behaviors": [{k: h.get(k) for k in ("id", "family", "title", "mitre", "evidence", "functions")} for h in beh],
+        "hook_patches": data.get("hook_patches", [])[:30],
         "dynamic_apis": data.get("dynamic_apis", [])[:100],
         "key_functions": [{k: f[k] for k in ("ea", "name", "score", "reasons", "kind")}
                           for f in data.get("key_functions", [])],
@@ -214,7 +282,7 @@ def summarize(data, caps, anti):
     }
 
 
-def markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score):
+def markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score, beh=(), known=()):
     m = data.get("meta", {})
     st = data.get("stats", {})
     L = ["", "---", "", "## IDA Pro — advanced static analysis", "",
@@ -228,6 +296,21 @@ def markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score)
     if added:
         L += [f"> Score raised from {base_score} to {score}/10 by IDA evidence (APIs resolved at runtime, "
               "anti-analysis code).", ""]
+
+    L += ["### Behavior rules (PMA ch. 11) on code evidence", ""]
+    if beh:
+        L += ["| Behavior | Rule | Functions | Evidence | ATT&CK |", "|---|---|---|---|---|"]
+        for h in beh:
+            mt = f"{h['mitre'][0]} {h['mitre'][1]}" if h.get("mitre") else "—"
+            tag = "" if h["id"] in known else " **(new: not seen by the import scan)**"
+            L.append(f"| {_md(h['family'])}: {_md(h['title'])}{tag} | `{h['id']}` "
+                     f"| {_md(', '.join(h.get('functions', [])[:5])) or '—'} | {_md('; '.join(h['evidence'][:4]))} | {_md(mt)} |")
+    else:
+        L.append("No behavior rule matched on code-referenced APIs and strings.")
+    L.append("")
+    if data.get("hook_patches"):
+        L += ["Functions writing a JMP opcode to memory (inline hook patch): " +
+              ", ".join(f"`{_md(x['func'])}` ({x['count']}×)" for x in data["hook_patches"][:8]), ""]
 
     L += ["### Capabilities backed by call sites", ""]
     if caps:
@@ -304,7 +387,14 @@ def merge(outdir, data, base_score, max_points, outputs):
     net, files, reg, mutex = extract_iocs(data)
     caps = capabilities(data)
     anti = anti_analysis(data)
-    alerts = build_alerts(caps, anti, data)
+    js = _find(outdir, "IOCs_", ".json")
+    iocs = None
+    if js:
+        with open(js, encoding="utf-8") as f:
+            iocs = json.load(f)
+    known = {b.get("id") for b in (iocs or {}).get("behaviors", [])}
+    beh, proc_ctx = behaviors(data, iocs)
+    alerts = build_alerts(caps, anti, data, beh, known)
     # Cap the points IDA may add; alerts past the cap show 0 so the table adds up.
     left = max(0, max_points)
     for a in alerts:
@@ -312,10 +402,21 @@ def merge(outdir, data, base_score, max_points, outputs):
     added = sum(a["points"] for a in alerts)
     score = min(10, base_score + added)
 
-    js = _find(outdir, "IOCs_", ".json")
-    if js:
-        with open(js, encoding="utf-8") as f:
-            iocs = json.load(f)
+    if iocs is not None:
+        # Behaviors: annotate the main engine's hits with IDA functions, append new ones.
+        by_id = {b.get("id"): b for b in iocs.get("behaviors", [])}
+        for h in beh:
+            if h["id"] in by_id:
+                by_id[h["id"]]["ida_functions"] = h["functions"]
+            else:
+                iocs.setdefault("behaviors", []).append({
+                    "id": h["id"], "family": h["family"], "title": h["title"], "detail": h["detail"],
+                    "mitre": h["mitre"], "points": h["points"], "evidence": h["evidence"], "apis": h["apis"],
+                    "ida_functions": h["functions"], "source": TOOL})
+        names = {p.get("name") for p in iocs.get("process_context", [])}
+        iocs.setdefault("process_context", []).extend(p for p in proc_ctx if p["name"] not in names)
+        if not iocs["process_context"]:
+            iocs.pop("process_context")
         # Existing indicators referenced by code get the xref noted; new ones are appended.
         by_val = {(n.get("type"), n.get("value")): n for n in iocs.get("network", [])}
         for n in net:
@@ -334,21 +435,28 @@ def merge(outdir, data, base_score, max_points, outputs):
         iocs["tools"] = [t for t in iocs.get("tools", []) if t.get("tool") != TOOL] + [{
             "tool": TOOL, "inputs": 1, "status": "ok", "rows": data.get("stats", {}).get("functions", 0),
             "alerts": len(alerts), "outputs": outputs, "runs": 1}]
-        known = {x.get("technique_id") for x in iocs.get("mitre_attck", [])}
+        known_t = {x.get("technique_id") for x in iocs.get("mitre_attck", [])}
         for c in caps:
-            if c["mitre"] and c["mitre"][0] not in known:
-                known.add(c["mitre"][0])
+            if c["mitre"] and c["mitre"][0] not in known_t:
+                known_t.add(c["mitre"][0])
                 iocs.setdefault("mitre_attck", []).append({
                     "technique_id": c["mitre"][0], "technique_name": c["mitre"][1],
                     "evidence": f"IDA: {', '.join((c['apis'] + c['dynamic_apis'])[:5])} called from "
                                 f"{', '.join(c['functions'][:3]) or 'code'}"})
+        for h in beh:
+            if h["mitre"] and h["mitre"][0] not in known_t:
+                known_t.add(h["mitre"][0])
+                iocs.setdefault("mitre_attck", []).append({
+                    "technique_id": h["mitre"][0], "technique_name": h["mitre"][1],
+                    "evidence": f"IDA {h['id']}: {'; '.join(h['evidence'][:3])}"
+                                + (f" in {', '.join(h['functions'][:3])}" if h["functions"] else "")})
         for a in anti:
-            if a["mitre"] and a["mitre"][0] not in known:
-                known.add(a["mitre"][0])
+            if a["mitre"] and a["mitre"][0] not in known_t:
+                known_t.add(a["mitre"][0])
                 iocs.setdefault("mitre_attck", []).append({
                     "technique_id": a["mitre"][0], "technique_name": a["mitre"][1],
                     "evidence": f"IDA: {a['label']} in {', '.join(a['functions'][:3])}"})
-        iocs["ida"] = summarize(data, caps, anti)
+        iocs["ida"] = summarize(data, caps, anti, beh)
         if added:
             sc = iocs.setdefault("scoring", {"breakdown": [], "trust_reductions": [], "max": 10})
             sc.setdefault("breakdown", []).extend({"points": a["points"], "reason": f"IDA: {a['title'][:120]}"}
@@ -361,7 +469,9 @@ def merge(outdir, data, base_score, max_points, outputs):
     if md:
         with open(md, encoding="utf-8") as f:
             text = f.read()
-        _atomic_write(md, text + "\n".join(markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score)))
-    print(f"  IDA evidence: {len(caps)} capability group(s), {len(anti)} anti-analysis finding(s), "
+        _atomic_write(md, text + "\n".join(markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score,
+                                                    beh, known)))
+    print(f"  IDA evidence: {len(beh)} behavior rule(s), {len(caps)} capability group(s), "
+          f"{len(anti)} anti-analysis finding(s), "
           f"{len(net)} network / {len(files)} file / {len(reg)} registry / {len(mutex)} mutex IOC(s) from code xrefs")
     return score, added

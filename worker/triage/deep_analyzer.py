@@ -184,6 +184,10 @@ class DeepAnalyzerMixin:
         if self.file_type == "pe" and self.pe_info:
             self._pe_deep_analysis()
 
+        # Behavior rules (PMA ch. 11): downloaders, reverse shells, credential
+        # stealers, persistence, privilege escalation, hooking.
+        self._detect_behaviors()
+
     def _analyze_behavioral_strings(self):
         """Look for behavioral indicators in extracted strings."""
         indicators = {
@@ -194,6 +198,11 @@ class DeepAnalyzerMixin:
                 r"Content-Type:\s*\S+",
             ],
             "Persistence markers": [
+                r"AppInit_DLLs",
+                r"Winlogon\\Notify",
+                r"GinaDLL",
+                r"ServiceDll",
+                r"svchost(?:\.exe)?\s+-k\s+\w+",
                 r"CurrentVersion\\Run",
                 r"CurrentVersion\\RunOnce",
                 r"\\Services\\",
@@ -225,6 +234,10 @@ class DeepAnalyzerMixin:
                 r"\\Login Data",
                 r"\\cookies\.sqlite",
                 r"vaultcli\.dll",
+                r"samsrv\.dll",
+                r"msgina\.dll",
+                r"lsass\.exe",
+                r"SeDebugPrivilege",
             ],
         }
 

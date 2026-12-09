@@ -9,6 +9,9 @@ import re
 
 from triage.constants import VERSION, TRUSTED_PUBLISHERS
 from triage.utils import defang
+from behaviors import PERSISTENCE_REGISTRY_HINTS, FAMILIES
+
+BEHAVIOR_TOOL = "Behavior rules (PMA ch.11)"
 
 try:
     import pefile  # noqa: F401
@@ -275,6 +278,9 @@ class ReportMixin:
                     lines.append(f"- `{defang(ref)}`")
                 lines.append("")
 
+        # ── 3b. Behaviors (PMA ch. 11) ──
+        lines.extend(self._behavior_report_lines())
+
         # ── 4. Strings (notable) ──
         lines.append("## 4. Chuỗi đáng chú ý")
         lines.append("")
@@ -474,6 +480,46 @@ class ReportMixin:
 
         return report_path
 
+    def _behavior_report_lines(self) -> list:
+        """Markdown for section 3b (behavior rules)."""
+        L = ["## 3b. Hành vi mã độc (Practical Malware Analysis ch. 11)", ""]
+        if not self.behaviors:
+            L += ["Không rule hành vi nào khớp (downloader/launcher, backdoor/reverse shell, credential "
+                  "stealer, persistence, privilege escalation, rootkit/hooking).", ""]
+            return L
+        trusted = any(h.get("note") for h in self.behaviors)
+        if trusted:
+            L += ["> File có chữ ký hợp lệ của publisher tin cậy: các hành vi dưới đây chỉ để tham khảo, "
+                  "không cộng điểm.", ""]
+        L += ["| Nhóm | Hành vi | Điểm | ATT&CK | Bằng chứng |", "|---|---|---|---|---|"]
+        for h in self.behaviors:
+            mt = f"{h['mitre'][0]} {h['mitre'][1]}" if h.get("mitre") else "—"
+            ev = "; ".join(h["evidence"][:5]).replace("|", "\\|").replace("`", "'")
+            pts = f"+{h.get('points_applied', 0)}"
+            if h.get("points") and not h.get("points_applied"):
+                pts = "+0 (đã đạt trần điểm hành vi)"
+            elif h.get("note"):
+                pts = "0 (tham khảo)"
+            L.append(f"| {h['family']} | **{h['title']}** (`{h['id']}`) | {pts} | {mt} | {ev} |")
+        L.append("")
+        L += ["<details><summary>Giải thích từng hành vi</summary>", ""]
+        for fam in FAMILIES:
+            fam_hits = [h for h in self.behaviors if h["family"] == fam]
+            if not fam_hits:
+                continue
+            L.append(f"**{fam}**")
+            L.append("")
+            for h in fam_hits:
+                L.append(f"- `{h['id']}` — {h['detail']}")
+            L.append("")
+        L += ["</details>", ""]
+        if self.process_context:
+            L += ["**Tiến trình liên quan:** " + ", ".join(
+                f"`{p['name']}` ({p['behavior']})" for p in self.process_context), ""]
+        L += ["Rule khớp là bằng chứng tĩnh (import, export, chuỗi, entry point), không phải xác nhận động: "
+              "cần xác minh trong disassembly/IDA trước khi kết luận.", ""]
+        return L
+
     def _generate_iocs_json(self) -> str:
         """Generate structured IOCs JSON matching reference format."""
         safe_name = re.sub(r'[^\w\-.]', '_', self.filename)
@@ -561,16 +607,26 @@ class ReportMixin:
 
         # ── Registry IOCs ──
         registry = []
+        fired = {h["id"]: h for h in self.behaviors}
         for key in self.iocs["registry_keys"]:
-            is_persist = any(p in key.lower() for p in
-                             ["\\run", "\\runonce", "\\services\\", "\\startup"])
+            low = key.lower()
+            is_persist = any(p in low for p in PERSISTENCE_REGISTRY_HINTS + ("\\startup",))
+            behavior = "persistence location" if is_persist else "referenced in strings"
+            rule = next((h for rid, h in fired.items() if h["family"] == "Persistence"
+                         and _key_matches_rule(low, rid)), None)
+            if rule:
+                behavior = f"persistence: {rule['title']} ({rule['id']})"
             registry.append({
                 "key": key,
-                "behavior": "persistence" if is_persist else "referenced in strings",
+                "behavior": behavior,
                 "persistence_confirmed": False,
                 "standalone_ioc": is_persist,
             })
         output["registry"] = registry
+
+        # ── Process context (PMA ch. 11 targets: lsass, winlogon, svchost ...) ──
+        if self.process_context:
+            output["process_context"] = self.process_context
 
         # ── Mutex IOCs ──
         if self.iocs["mutexes"]:
@@ -645,6 +701,22 @@ class ReportMixin:
         # ── YARA ──
         if self.yara_matches:
             output["yara_matches"] = self.yara_matches
+
+        # ── Behaviors (PMA ch. 11) + alerts in the shape the web UI lists ──
+        if self.behaviors:
+            output["behaviors"] = [
+                {k: h[k] for k in ("id", "family", "title", "detail", "mitre", "points", "points_applied",
+                                   "evidence", "apis", "note") if k in h}
+                for h in self.behaviors
+            ]
+            output["alerts"] = [{
+                "tool": BEHAVIOR_TOOL,
+                "title": f"{h['family']}: {h['title']}",
+                "points": h.get("points_applied", 0),
+                "count": len(h["evidence"]),
+                "mitre": h["mitre"],
+                "examples": [{"rule": h["id"], "evidence": e} for e in h["evidence"][:5]],
+            } for h in self.behaviors]
 
         # ── VirusTotal results ──
         if self.vt_result:
@@ -812,3 +884,17 @@ class ReportMixin:
                 f.write(f"  File type '{self.file_type}' — no import/export data available.\n")
 
         return path
+
+
+# Which persistence rule explains a registry key (for the IOC "behavior" text).
+_RULE_KEYS = {
+    "PMA11-APPINIT": ("appinit_dlls", "currentversion\\windows"),
+    "PMA11-WINLOGON": ("\\winlogon",),
+    "PMA11-SVCHOST-DLL": ("\\svchost", "servicedll", "\\services\\"),
+    "PMA11-SERVICE-INSTALL": ("\\services\\",),
+    "PMA11-PERSIST-RUN": ("\\run",),
+}
+
+
+def _key_matches_rule(key_lower, rule_id):
+    return any(h in key_lower for h in _RULE_KEYS.get(rule_id, ()))

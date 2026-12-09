@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir "redis>=5.0"
 WORKDIR /app
 COPY common.py ida_main.py ./
 COPY idatriage ./idatriage
+COPY behaviors ./behaviors
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
     IDA_DIR=/opt/ida IDAUSR=/idausr

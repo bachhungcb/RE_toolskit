@@ -25,6 +25,7 @@ from triage.pe_analyzer import PEAnalyzerMixin
 from triage.script_analyzer import ScriptAnalyzerMixin
 from triage.office_analyzer import OfficeAnalyzerMixin
 from triage.deep_analyzer import DeepAnalyzerMixin
+from triage.behavior_analyzer import BehaviorAnalyzerMixin
 from triage.ioc_extractor import IOCExtractorMixin
 from triage.report import ReportMixin
 
@@ -66,6 +67,7 @@ class MalwareTriage(
     ScriptAnalyzerMixin,
     OfficeAnalyzerMixin,
     DeepAnalyzerMixin,
+    BehaviorAnalyzerMixin,
     IOCExtractorMixin,
     ReportMixin,
 ):
@@ -113,6 +115,8 @@ class MalwareTriage(
         self.raw_data = b""
         self.vt_result = None
         self.signature_info = {}
+        self.behaviors = []
+        self.process_context = []
 
         os.makedirs(self.output_dir, exist_ok=True)
 

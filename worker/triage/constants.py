@@ -2,7 +2,7 @@
 triage.constants — All constants, patterns, and lookup tables.
 """
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # ── Magic bytes for file-type detection ───────────────────
 MAGIC_SIGS = {
@@ -47,6 +47,8 @@ SUSPICIOUS_APIS = {
         "CreateProcessAsUserW", "OpenProcess", "TerminateProcess",
         "CreateThread", "SuspendThread", "ResumeThread",
         "NtSuspendProcess", "NtResumeProcess",
+        "WinExec", "ShellExecuteA", "ShellExecuteW", "ShellExecuteExA", "ShellExecuteExW",
+        "CreatePipe", "PeekNamedPipe",
     ],
     "Memory Manipulation": [
         "VirtualAlloc", "VirtualProtect", "VirtualProtectEx",
@@ -74,6 +76,9 @@ SUSPICIOUS_APIS = {
         "WinHttpSendRequest", "WinHttpReceiveResponse",
         "WSAStartup", "socket", "connect", "send", "recv",
         "gethostbyname", "getaddrinfo", "InternetOpenUrlA",
+        "InternetOpenUrlW", "URLDownloadToFileW", "URLDownloadToCacheFileA",
+        "URLDownloadToCacheFileW", "WSASocketA", "WSASocketW",
+        "bind", "listen", "accept", "WSAAccept",
     ],
     "Crypto": [
         "CryptEncrypt", "CryptDecrypt", "CryptCreateHash",
@@ -89,6 +94,7 @@ SUSPICIOUS_APIS = {
     ],
     "Privilege Escalation": [
         "AdjustTokenPrivileges", "LookupPrivilegeValue",
+        "LookupPrivilegeValueA", "LookupPrivilegeValueW", "RtlAdjustPrivilege",
         "OpenProcessToken", "ImpersonateLoggedOnUser",
         "DuplicateToken", "SetTokenInformation",
     ],
@@ -103,6 +109,21 @@ SUSPICIOUS_APIS = {
         "GetClipboardData", "OpenClipboard", "GetForegroundWindow",
         "GetWindowTextA", "GetWindowTextW",
         "GetDC", "BitBlt", "CreateCompatibleBitmap",
+        "GetKeyNameTextA", "GetKeyNameTextW", "MapVirtualKeyA", "MapVirtualKeyW",
+        "ToAscii", "ToUnicode", "CallNextHookEx",
+    ],
+    # PMA ch. 11: GINA interception, pwdump / whosthere hash dumping
+    "Credential Access": [
+        "LsaEnumerateLogonSessions", "LsaGetLogonSessionData", "LsaRetrievePrivateData",
+        "SamIConnect", "SamrQueryInformationUser", "SamIGetPrivateData",
+        "MiniDumpWriteDump", "CredEnumerateA", "CredEnumerateW",
+        "CredReadA", "CredReadW", "CryptUnprotectData",
+    ],
+    # PMA ch. 11: user-mode rootkits (IAT / inline hooking)
+    "Hooking / Rootkit": [
+        "ImageDirectoryEntryToData", "ImageDirectoryEntryToDataEx",
+        "RtlImageDirectoryEntryToData", "FlushInstructionCache",
+        "DetourAttach", "DetourTransactionCommit", "MH_CreateHook", "MH_EnableHook",
     ],
     "DLL Injection / Loading": [
         "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA",
@@ -278,6 +299,7 @@ MITRE_MAP = {
     "Execution / Invoke":          ("T1059", "Command and Scripting Interpreter"),
     "Obfuscation":                 ("T1027", "Obfuscated Files or Information"),
     "Credential Access":           ("T1003", "OS Credential Dumping"),
+    "Hooking / Rootkit":           ("T1014", "Rootkit"),
     "Auto-Execution Triggers":     ("T1137", "Office Application Startup"),
     "Suspicious Commands":         ("T1059.003", "Windows Command Shell"),
 }

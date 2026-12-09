@@ -153,6 +153,12 @@ class PEAnalyzerMixin:
                         except Exception:
                             func_name = "?"
                         all_imports.append((dll_name, func_name))
+                    elif imp.ordinal is not None:
+                        # ws2_32 / wsock32 / oleaut32 are often imported by
+                        # ordinal: socket, connect, bind ... must still count.
+                        func_name = _ordinal_name(dll_name, imp.ordinal)
+                        if func_name:
+                            all_imports.append((dll_name, func_name))
             # Store for report export
             self.pe_info["all_imports"] = all_imports
 
@@ -197,6 +203,7 @@ class PEAnalyzerMixin:
 
         # ── Export analysis (DLLs) ──
         self.pe_info["exports"] = []
+        self.pe_info["forwarded_exports"] = []
         if hasattr(pe, "DIRECTORY_ENTRY_EXPORT"):
             for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
                 if exp.name:
@@ -204,10 +211,27 @@ class PEAnalyzerMixin:
                         self.pe_info["exports"].append(exp.name.decode("utf-8", errors="replace"))
                     except Exception:
                         pass
+                if exp.forwarder:
+                    # Proxy DLLs (load-order hijacking) forward exports to the real DLL.
+                    try:
+                        self.pe_info["forwarded_exports"].append(exp.forwarder.decode("utf-8", errors="replace"))
+                    except Exception:
+                        pass
+            if self.pe_info["forwarded_exports"]:
+                print(f"\n  Forwarded exports: {len(self.pe_info['forwarded_exports'])} "
+                      f"(e.g. {', '.join(self.pe_info['forwarded_exports'][:3])})")
             if self.pe_info["exports"]:
                 print(f"\n  Exports: {len(self.pe_info['exports'])}")
                 for exp in self.pe_info["exports"][:10]:
                     print(f"    • {exp}")
+
+        # ── Entry point patch (trojanized binary, PMA ch. 11) ──
+        self.pe_info["ep_patch"] = _entry_point_patch(pe)
+        if self.pe_info["ep_patch"].get("other_section"):
+            ep = self.pe_info["ep_patch"]
+            print(f"\n  ⚠ Entry point {ep['kind']} to RVA {ep['target']} in section "
+                  f"{ep['target_section']!r} (EP section {ep['ep_section']!r})"
+                  + (" — target starts with PUSHA/PUSHFD" if ep.get("pusha") else ""))
 
         # ── Resource analysis ──
         if hasattr(pe, "DIRECTORY_ENTRY_RESOURCE"):
@@ -322,3 +346,61 @@ class PEAnalyzerMixin:
                     "entropy": entropy,
                 })
         return resources
+
+
+def _ordinal_name(dll_name, ordinal):
+    """Name of an import by ordinal for the DLLs pefile knows (ws2_32, wsock32, oleaut32)."""
+    try:
+        from pefile import ordlookup
+        name = ordlookup.ordLookup(dll_name.lower().encode(), ordinal, make_name=False)
+        if name:
+            return name.decode("utf-8", errors="replace") if isinstance(name, bytes) else str(name)
+    except Exception:
+        pass
+    return None
+
+
+def _section_of(pe, rva):
+    for sec in pe.sections:
+        start = sec.VirtualAddress
+        size = max(sec.Misc_VirtualSize, sec.SizeOfRawData)
+        if start <= rva < start + size:
+            return sec.Name.decode("utf-8", errors="replace").rstrip("\x00")
+    return None
+
+
+def _entry_point_patch(pe):
+    """Detect an entry point that immediately jumps to code in another section.
+
+    PMA Table 11-1 / Listing 11-5: a trojanized DLL's DllEntryPoint becomes
+    `jmp DllEntryPoint_0`; the added code starts with PUSHA, loads the
+    malicious DLL, POPA, replays the original prologue and jumps back.
+    """
+    out = {"kind": None, "target": None, "ep_section": None, "target_section": None,
+           "other_section": False, "pusha": False}
+    try:
+        ep = pe.OPTIONAL_HEADER.AddressOfEntryPoint
+        if not ep:
+            return out
+        base = pe.OPTIONAL_HEADER.ImageBase
+        code = pe.get_data(ep, 16)
+        target = None
+        if code[:1] == b"\xe9" and len(code) >= 5:
+            target, out["kind"] = (ep + 5 + struct.unpack_from("<i", code, 1)[0]) & 0xFFFFFFFF, "jmp rel32"
+        elif code[:1] == b"\xeb" and len(code) >= 2:
+            target, out["kind"] = ep + 2 + struct.unpack_from("<b", code, 1)[0], "jmp rel8"
+        elif code[:1] == b"\x68" and code[5:6] == b"\xc3":
+            target, out["kind"] = struct.unpack_from("<I", code, 1)[0] - base, "push/ret"
+        elif code[:2] == b"\xff\x25" and pe.FILE_HEADER.Machine != 0x8664:
+            return out  # jmp [IAT]: import thunk, not a patch
+        if target is None or target <= 0:
+            return out
+        out["target"] = hex(target)
+        out["ep_section"] = _section_of(pe, ep)
+        out["target_section"] = _section_of(pe, target)
+        out["other_section"] = bool(out["target_section"]) and out["target_section"] != out["ep_section"]
+        tcode = pe.get_data(target, 2)
+        out["pusha"] = tcode[:1] == b"\x60" or tcode[:2] == b"\x9c\x60"
+    except Exception:
+        pass
+    return out

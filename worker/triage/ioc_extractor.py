@@ -108,6 +108,20 @@ class IOCExtractorMixin:
             key = m.group()
             if key not in self.iocs["registry_keys"]:
                 self.iocs["registry_keys"].append(key)
+        # Keys opened relative to a hive handle (RegOpenKeyEx(HKEY_LOCAL_MACHINE,
+        # "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows")): no
+        # HKLM prefix in the string, but AppInit_DLLs / Winlogon / Svchost /
+        # Services keys from PMA ch. 11 are written this way.
+        rel_pat = re.compile(
+            r'(?<![\\\w])(?:SOFTWARE|SYSTEM|Software|System)\\(?:Microsoft|CurrentControlSet|ControlSet\d{3}|'
+            r'Wow6432Node|Classes|Policies)\\[^\x00-\x1f"<>|]{3,200}'
+        )
+        known = {k.lower() for k in self.iocs["registry_keys"]}
+        for m in rel_pat.finditer(combined):
+            key = m.group().rstrip()
+            if not any(k.endswith(key.lower()) for k in known):
+                known.add(key.lower())
+                self.iocs["registry_keys"].append(key)
 
         # ── Mutexes ──
         for pat in [re.compile(r'(?:Global|Local)\\[A-Za-z0-9_\-{}.]{5,}'),

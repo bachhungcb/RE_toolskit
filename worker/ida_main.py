@@ -79,7 +79,7 @@ def run_ida_stage(job):
         cfg_path = os.path.join(workdir, "cfg.json")
         out_path = os.path.join(workdir, "out.json")
         with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(script_config(IDA_DECOMPILE_TOP, 5000, 5, 200, 3000), f)
+            json.dump(script_config(IDA_DECOMPILE_TOP, 5000, 4, 200, 3000), f)
 
         print(f"  {os.path.basename(idat)} -A (timeout {IDA_TIMEOUT}s, {size_mb:.1f} MB, type {file_type})")
         code, secs, log, db = run_ida(idat, sample, workdir, out_path, cfg_path, IDA_TIMEOUT)
