@@ -4,6 +4,7 @@ import { api } from '@/lib/api';
 import { qk } from '@/hooks/queries';
 import type { Me } from '@/lib/types';
 import { ErrorText, Panel } from '@/components/ui';
+import { OtpInput } from '@/components/OtpInput';
 
 interface MfaSetup {
   secret: string;
@@ -44,6 +45,7 @@ export default function SettingsPage({ me }: { me: Me }) {
       <Panel title="Xác thực hai lớp (TOTP)">
         {me.mfa_enabled ? (
           <form
+            key="mfa-disable"
             className="stack"
             onSubmit={action(async (f) => {
               await api('/api/mfa/disable', { method: 'POST', body: { password: f.get('password'), code: digits(f.get('code')) } });
@@ -57,8 +59,8 @@ export default function SettingsPage({ me }: { me: Me }) {
               <input id="dp" name="password" type="password" autoComplete="current-password" required />
             </div>
             <div>
-              <label htmlFor="dc">Mã MFA hiện tại</label>
-              <input id="dc" name="code" className="mono otp" inputMode="numeric" maxLength={7} required />
+              <label>Mã MFA hiện tại</label>
+              <OtpInput name="code" label="Mã MFA hiện tại" />
             </div>
             <div>
               <button className="danger">Tắt MFA</button>
@@ -66,6 +68,7 @@ export default function SettingsPage({ me }: { me: Me }) {
           </form>
         ) : setup ? (
           <form
+            key="mfa-enable"
             className="stack"
             onSubmit={action(async (f) => {
               await api('/api/mfa/enable', { method: 'POST', body: { code: digits(f.get('code')) } });
@@ -80,8 +83,11 @@ export default function SettingsPage({ me }: { me: Me }) {
               <label htmlFor="sec">Hoặc nhập khóa thủ công</label>
               <input id="sec" className="mono" readOnly value={setup.secret} />
             </div>
-            <div className="row">
-              <input name="code" className="mono otp" inputMode="numeric" maxLength={7} placeholder="123456" aria-label="Mã MFA" required />
+            <div>
+              <label>Mã 6 số từ ứng dụng</label>
+              <OtpInput name="code" label="Mã MFA" autoSubmit />
+            </div>
+            <div>
               <button className="primary">Bật MFA</button>
             </div>
           </form>

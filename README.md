@@ -110,7 +110,7 @@ Kết quả: tab **IDA Pro** trên trang mẫu, phần "IDA Pro — advanced sta
 3. Trong `.env`: `IDA_HOST_DIR=/opt/idapro-9.1` và thêm overlay `COMPOSE_FILE=docker-compose.yml:docker-compose.ida.yml` (giữ các overlay khác, ngăn bằng `:`). Overlay này bật `IDA_EXTEND=1` cho `worker` và thêm service `idaworker`; không bật overlay thì pipeline như cũ.
 4. `sudo install -d -o 10001 -g 10001 -m 750 data/idausr data/idawork` (đã có trong `deploy/setup.sh`), rồi `docker compose up -d --build`.
 5. **EULA**: lần đầu IDA cần chấp nhận EULA. Chạy một lần có terminal để lưu vào `data/idausr/ida.reg`:
-   `docker compose run --rm -it idaworker /opt/ida/idat` (IDA 8: `idat64`), chấp nhận rồi thoát.
+   `docker compose run --rm -it -e TERM=xterm-256color idaworker /opt/ida/idat64` (IDA 9.1+: `idat`), chấp nhận license, gặp hộp chọn file thì Esc rồi thoát (Alt+X). Kiểm tra `data/idausr/ida.reg` đã có. Thư mục này được mount vào `/idausr` (`IDAUSR`) nên chỉ cần làm một lần; xóa nó thì phải chấp nhận lại.
 6. Xem `docker compose logs idaworker`: dòng `IDA: ...` báo đường dẫn idat, file license, thư viện thiếu (thêm bằng `IDA_EXTRA_PKGS` rồi build lại) và kết quả `idapyswitch` (IDAPython dùng Python 3.12 của image; đổi bằng `IDA_PYTHON_VERSION` nếu bản IDA của bạn không hỗ trợ).
 
 Không có IDA, sai license hoặc IDA lỗi/timeout: log ghi rõ, stage bị bỏ qua và mẫu vẫn giữ kết quả phân tích chính. Mẫu lớn hơn `IDA_MAX_MB` (mặc định 64) cũng bỏ qua.

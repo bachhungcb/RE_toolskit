@@ -89,9 +89,15 @@ def run_ida_stage(job):
         if code is None:
             raise RuntimeError(f"IDA timed out after {IDA_TIMEOUT}s (raise IDA_TIMEOUT for big binaries)")
         if not os.path.isfile(out_path):
+            lines = tail(log)
             print("  IDA log (last lines):")
-            for ln in tail(log):
+            for ln in lines:
                 print(f"    {ln}")
+            if any("license not yet accepted" in ln.lower() for ln in lines):
+                raise RuntimeError(
+                    "IDA EULA not accepted yet for this IDA user dir (data/idausr). Accept it once on the VPS: "
+                    f"docker compose run --rm -it -e TERM=xterm-256color idaworker /opt/ida/{os.path.basename(idat)} "
+                    "-> accept the license, then quit (README: IDA Pro, step 5)")
             raise RuntimeError(f"IDA exited with code {code} without output "
                                "(license, EULA not accepted, or missing libraries: see ida.log and the worker log)")
         with open(out_path, encoding="utf-8") as f:
