@@ -307,3 +307,94 @@ export interface IdaAnalysis {
 
 /** One line of the live analysis log (SSE). */
 export type LogEvent = { type: 'log'; seq: number; line: string } | { type: 'done'; status: SampleStatus };
+
+// ---------- Domain / IP threat assessment (intel worker) ----------
+
+export type IntelLevel = 'Độc hại' | 'Nghi ngờ' | 'Rủi ro thấp' | 'An toàn';
+export type IntelStatus = 'queued' | 'running' | 'done' | 'error';
+
+export interface IntelTarget {
+  value: string;
+  kind: 'domain' | 'ip';
+  input?: string;
+}
+
+export interface IntelJob {
+  id: string;
+  title: string;
+  count: number;
+  status: IntelStatus;
+  error: string | null;
+  summary: Partial<Record<IntelLevel, number>> | null;
+  vt: boolean;
+  probe: boolean;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+}
+
+/** The seven checklist columns of the Excel template (F..L). */
+export interface IntelColumns {
+  reputation?: string;
+  campaigns?: string;
+  hidden?: string;
+  whois?: string;
+  hosting?: string;
+  active?: string;
+  services?: string;
+}
+
+export interface IntelResult {
+  index: number;
+  value: string;
+  kind: 'domain' | 'ip';
+  input: string;
+  level: IntelLevel;
+  points?: number;
+  description: string;
+  recommendation: string;
+  registered_domain?: string;
+  evidence?: { strong: string[]; risks: { points: number; text: string }[]; good: string[] };
+  columns: IntelColumns;
+  links?: Record<string, string>;
+  sources?: Record<string, unknown>;
+  duration?: number;
+  error?: string;
+}
+
+export interface IntelSourcesState {
+  virustotal?: boolean;
+  otx?: boolean;
+  otx_key?: boolean;
+  abuseipdb?: boolean;
+  urlhaus?: boolean;
+  threatfox?: boolean;
+  internetdb?: boolean;
+  rdap?: boolean;
+  dns?: boolean;
+  vt_rate_per_min?: number;
+}
+
+export interface IntelResultFile {
+  started_at: number;
+  finished_at: number | null;
+  total: number;
+  done: number;
+  options: { vt: boolean; probe: boolean };
+  sources: IntelSourcesState;
+  summary?: Partial<Record<IntelLevel, number>>;
+  results: IntelResult[];
+}
+
+export interface IntelJobDetail {
+  job: IntelJob;
+  targets: IntelTarget[];
+  result: IntelResultFile | null;
+  has_xlsx: boolean;
+}
+
+export interface IntelSources {
+  online: boolean;
+  max_targets: number;
+  sources?: IntelSourcesState;
+}

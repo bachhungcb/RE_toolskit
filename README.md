@@ -160,6 +160,22 @@ bash tools/fetch-ez.sh LECmd AmcacheParser  # thêm tool khác nếu cần
 ```
 Image dùng .NET 10 runtime với `DOTNET_ROLL_FORWARD=Major` nên chạy được bản net6/net9. Tool cần runtime khác (Java, Wine…) thì thêm vào `worker/Dockerfile.tools` hoặc dùng bản build tĩnh. File ảnh đĩa (`.vhdx`, `.e01`) chưa được mở.
 
+## Đánh giá Domain / IP (tab "Domain/IP")
+
+Nhập một hoặc nhiều domain / IP / URL (mỗi dòng một mục, hoặc phân tách bằng dấu phẩy, chấm phẩy, khoảng trắng; nhận cả dạng defang `evil[.]com`, `hxxps://…`; URL được đánh giá theo host, bỏ trùng; tối đa `INTEL_MAX_TARGETS`, mặc định 200). Service `intelworker` (package `worker/inteltriage`) chạy checklist SOC Tier 3 theo skill domain-threat-assessment cho từng mục:
+
+1. **Rủi ro & danh tiếng**: VirusTotal (số vendor, reputation, phân loại, tags, xếp hạng phổ biến), AlienVault OTX (pulse, họ malware, nhóm tấn công), AbuseIPDB (IP, hoặc IP hosting của domain), URLhaus, ThreatFox, Shodan InternetDB. URLVoid / Fortinet không có API miễn phí: kèm link tra thủ công.
+2. **Chiến dịch tấn công**: pulse OTX, IOC ThreatFox, URL URLhaus, link báo cáo; kèm link Google search.
+3. **Rủi ro tiềm ẩn**: giả mạo thương hiệu / typosquatting / punycode, tên giả dạng CDN-cloud-VPS mà hosting không khớp, DGA (entropy, chuỗi phụ âm, số), subdomain 1 ký tự hay "mã quốc gia + số", TLD rủi ro, dynamic DNS / tunnel (DuckDNS, No-IP, ngrok, trycloudflare…), hosting miễn phí, VPS và hosting hay bị báo cáo lạm dụng, nhà đăng ký hay bị lạm dụng.
+4. **Tính hợp lệ**: RDAP/WHOIS (tổ chức, nhà đăng ký, ngày đăng ký, privacy), DNS (A/AAAA/CNAME/NS/MX), ASN qua Team Cymru, nhận diện CDN; trạng thái active bằng 1 request HTTP(S) (theo redirect, tiêu đề trang, chứng chỉ TLS, trang parking).
+5. **Dịch vụ đang chạy**: tiêu đề web, server, MX, port / phần mềm từ Shodan, xếp hạng phổ biến.
+
+Kết quả được phân loại **Độc hại / Nghi ngờ / Rủi ro thấp / An toàn** (bằng chứng xác nhận như VT ≥ 5 vendor, ThreatFox, URLhaus, AbuseIPDB ≥ 75 % là Độc hại; còn lại cộng điểm rủi ro, trừ điểm cho dịch vụ phổ biến / domain lâu năm), kèm miêu tả, khuyến nghị và căn cứ. Trang kết quả cập nhật dần trong lúc chạy; tải **Excel** đúng mẫu (dòng 1 tiêu đề, dòng 2 cột STT → "5. Dịch vụ đang chạy") hoặc JSON.
+
+Cấu hình trong `.env` (đều tùy chọn): `VT_API_KEY` (dùng chung), `OTX_API_KEY`, `ABUSEIPDB_API_KEY`, `ABUSECH_AUTH_KEY` (URLhaus + ThreatFox), `VT_RATE_PER_MIN` (mặc định 4 = key miễn phí). Nguồn nào thiếu key thì bỏ qua và hiện "○" trên form.
+
+Lưu ý: `intelworker` là container duy nhất có internet theo mặc định (mạng `egress`), không mount mẫu. Bỏ tick "Truy cập trực tiếp" nếu không muốn server gửi request tới đối tượng (đối tượng sẽ thấy IP của VPS). Probe chặn mọi địa chỉ không công khai (chống SSRF vào mạng Docker nội bộ).
+
 ## Chạy thử trên máy (Docker Desktop)
 
 ```bash
@@ -175,7 +191,7 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 
 ```
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
-worker/    Worker Python: triage (file mẫu), behaviors (rule hành vi PMA ch.11, dùng chung), memtriage (memory dump, Volatility 3), idatriage (IDA Pro headless), toolrunner (tool ngoài cho artifact)
+worker/    Worker Python: inteltriage (đánh giá domain/IP), triage (file mẫu), behaviors (rule hành vi PMA ch.11, dùng chung), memtriage (memory dump, Volatility 3), idatriage (IDA Pro headless), toolrunner (tool ngoài cho artifact)
 tools/     tools.yml (khai báo tool + luật cảnh báo), fetch-ez.sh; binary của tool không đưa vào git
 web/       React SPA (src/app, src/features/{auth,samples,iocs,ida}, src/components, src/hooks)
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
@@ -206,5 +222,10 @@ docker-compose.yml, docker-compose.vt.yml, docker-compose.ida.yml, .env.example
 | GET | `/api/inbox` | File đang có trong `data/inbox` |
 | POST | `/api/inbox/import` | `{name,kind,force}` (`kind`: memory hoặc artifact) |
 | GET | `/api/limits` | Giới hạn kích thước, dung lượng trống |
+| POST | `/api/intel` | `{targets: "<nhiều dòng>", vt, probe}` → `{id, targets, rejected}` tạo job đánh giá domain/IP |
+| GET | `/api/intel` | Danh sách job đánh giá |
+| GET | `/api/intel/sources` | Worker có chạy không, nguồn nào đã có key |
+| GET / DELETE | `/api/intel/{id}` | Job + kết quả (từng phần khi đang chạy) / xóa |
+| GET | `/api/intel/{id}/report.xlsx`, `/api/intel/{id}/result.json` | Tải báo cáo Excel / JSON |
 
 Mọi request không phải GET phải có header `X-Requested-With: re-toolkit`.

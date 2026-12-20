@@ -1,0 +1,5 @@
+redis>=5.0
+requests>=2.32
+dnspython>=2.6
+tldextract>=5.1
+openpyxl>=3.1

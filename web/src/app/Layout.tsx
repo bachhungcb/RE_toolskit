@@ -29,6 +29,7 @@ export function Layout({ me }: { me: Me }) {
             <NavLink to="/" end>
               Mẫu
             </NavLink>
+            <NavLink to="/intel">Domain/IP</NavLink>
             <NavLink to="/settings">Cài đặt</NavLink>
           </nav>
           <span className="grow" />

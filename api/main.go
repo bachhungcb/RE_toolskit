@@ -32,6 +32,8 @@ type Config struct {
 	VTEnabled      bool
 	MaxDumpBytes   int64
 	KeepDumps      bool
+	// Most domains/IPs accepted in one assessment job.
+	IntelMaxTargets int
 }
 
 type App struct {
@@ -54,17 +56,22 @@ func loadConfig() Config {
 	maxMB, _ := strconv.ParseInt(env("MAX_UPLOAD_MB", "100"), 10, 64)
 	ttlH, _ := strconv.Atoi(env("SESSION_TTL_HOURS", "12"))
 	dumpGB, _ := strconv.ParseInt(env("MAX_DUMP_GB", "16"), 10, 64)
+	intelMax, _ := strconv.Atoi(env("INTEL_MAX_TARGETS", "200"))
+	if intelMax <= 0 || intelMax > 1000 {
+		intelMax = 200
+	}
 	return Config{
-		Addr:           env("LISTEN_ADDR", ":8080"),
-		DataDir:        env("DATA_DIR", "/data"),
-		RedisAddr:      env("REDIS_ADDR", "redis:6379"),
-		AppSecret:      os.Getenv("APP_SECRET"),
-		MaxUploadBytes: maxMB << 20,
-		CookieSecure:   env("COOKIE_SECURE", "true") == "true",
-		SessionTTL:     time.Duration(ttlH) * time.Hour,
-		VTEnabled:      env("VT_ENABLED", "false") == "true",
-		MaxDumpBytes:   dumpGB << 30,
-		KeepDumps:      env("KEEP_DUMPS", "false") == "true",
+		Addr:            env("LISTEN_ADDR", ":8080"),
+		DataDir:         env("DATA_DIR", "/data"),
+		RedisAddr:       env("REDIS_ADDR", "redis:6379"),
+		AppSecret:       os.Getenv("APP_SECRET"),
+		MaxUploadBytes:  maxMB << 20,
+		CookieSecure:    env("COOKIE_SECURE", "true") == "true",
+		SessionTTL:      time.Duration(ttlH) * time.Hour,
+		VTEnabled:       env("VT_ENABLED", "false") == "true",
+		MaxDumpBytes:    dumpGB << 30,
+		KeepDumps:       env("KEEP_DUMPS", "false") == "true",
+		IntelMaxTargets: intelMax,
 	}
 }
 
@@ -72,7 +79,7 @@ func newApp(cfg Config) (*App, error) {
 	if len(cfg.AppSecret) < 32 {
 		return nil, errors.New("APP_SECRET must be set (at least 32 characters)")
 	}
-	for _, d := range []string{"db", "samples", "results", "tmp", "uploads", "inbox"} {
+	for _, d := range []string{"db", "samples", "results", "tmp", "uploads", "inbox", "intel"} {
 		if err := os.MkdirAll(filepath.Join(cfg.DataDir, d), 0o750); err != nil {
 			return nil, err
 		}
@@ -113,6 +120,8 @@ func main() {
 	go app.consumeEvents(ctx)
 	go app.requeueUnfinished(ctx)
 	go app.janitor(ctx)
+	go app.consumeIntelEvents(ctx)
+	go app.requeueIntel(ctx)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -170,6 +179,14 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /api/inbox", auth(a.handleInboxList))
 	mux.Handle("POST /api/inbox/import", auth(a.handleInboxImport))
 	mux.Handle("GET /api/limits", auth(a.handleLimits))
+
+	// Domain / IP threat assessment (intel worker).
+	mux.Handle("GET /api/intel", auth(a.handleIntelList))
+	mux.Handle("POST /api/intel", auth(a.handleIntelCreate))
+	mux.Handle("GET /api/intel/sources", auth(a.handleIntelSources))
+	mux.Handle("GET /api/intel/{id}", auth(a.handleIntelGet))
+	mux.Handle("DELETE /api/intel/{id}", auth(a.handleIntelDelete))
+	mux.Handle("GET /api/intel/{id}/{file}", auth(a.handleIntelFile))
 
 	return a.csrf(mux)
 }

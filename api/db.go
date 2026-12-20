@@ -51,6 +51,22 @@ CREATE TABLE IF NOT EXISTS samples(
 CREATE INDEX IF NOT EXISTS samples_created ON samples(created_at DESC);
 CREATE INDEX IF NOT EXISTS samples_md5 ON samples(md5);
 CREATE INDEX IF NOT EXISTS samples_sha1 ON samples(sha1);
+CREATE TABLE IF NOT EXISTS intel_jobs(
+	id          TEXT PRIMARY KEY,
+	title       TEXT NOT NULL,
+	targets     TEXT NOT NULL,
+	count       INTEGER NOT NULL,
+	status      TEXT NOT NULL,
+	error       TEXT,
+	summary     TEXT,
+	vt          INTEGER NOT NULL DEFAULT 1,
+	probe       INTEGER NOT NULL DEFAULT 1,
+	created_by  INTEGER,
+	created_at  INTEGER NOT NULL,
+	started_at  INTEGER,
+	finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS intel_jobs_created ON intel_jobs(created_at DESC);
 CREATE TABLE IF NOT EXISTS audit(
 	id      INTEGER PRIMARY KEY,
 	user_id INTEGER,

@@ -11,6 +11,8 @@ import { HomePage } from '@/features/samples/HomePage';
 // Heavy screens load on demand: the sample page pulls in the Markdown renderer.
 const SamplePage = lazy(() => import('@/features/samples/SamplePage'));
 const SettingsPage = lazy(() => import('@/features/auth/SettingsPage'));
+const IntelPage = lazy(() => import('@/features/intel/IntelPage'));
+const IntelJobPage = lazy(() => import('@/features/intel/IntelJobPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -50,6 +52,22 @@ function AuthGate() {
           element={
             <Suspense fallback={<Loading />}>
               <SamplePage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="intel"
+          element={
+            <Suspense fallback={<Loading />}>
+              <IntelPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="intel/:id"
+          element={
+            <Suspense fallback={<Loading />}>
+              <IntelJobPage />
             </Suspense>
           }
         />

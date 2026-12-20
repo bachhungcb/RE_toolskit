@@ -57,6 +57,7 @@ services:
       VT_ENABLED: ${VT_ENABLED:-false}
       MAX_DUMP_GB: ${MAX_DUMP_GB:-16}
       KEEP_DUMPS: ${KEEP_DUMPS:-false}
+      INTEL_MAX_TARGETS: ${INTEL_MAX_TARGETS:-200}
       REDIS_ADDR: redis:6379
       DATA_DIR: /data
     volumes:
@@ -158,6 +159,33 @@ services:
     cpus: 2.0
     pids_limit: 512
 
+  # Domain / IP threat assessment (tab "Domain/IP"). Queries public intel
+  # services, so unlike the sample workers it has outbound internet (egress).
+  # It never mounts samples: only its own results folder.
+  intelworker:
+    <<: *hardening
+    build: { context: ./worker, dockerfile: Dockerfile.intel }
+    user: "10001:10001"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /data
+      INTEL_PARALLEL: ${INTEL_PARALLEL:-4}
+      INTEL_JOB_TIMEOUT: ${INTEL_JOB_TIMEOUT:-3600}
+      VT_API_KEY: ${VT_API_KEY:-}
+      VT_RATE_PER_MIN: ${VT_RATE_PER_MIN:-4}
+      OTX_API_KEY: ${OTX_API_KEY:-}
+      ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
+      ABUSECH_AUTH_KEY: ${ABUSECH_AUTH_KEY:-}
+    volumes:
+      - ./data/intel:/data/intel
+    tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+    networks: [internal, egress]
+    # The API creates data/intel (owned by uid 10001) at start-up.
+    depends_on: [redis, api]
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+
   redis:
     <<: *hardening
     image: redis:7-alpine
@@ -170,6 +198,8 @@ networks:
   edge: {}
   internal:
     internal: true
+  # Outbound internet for intelworker (and worker with the VT overlay).
+  egress: {}
 
 volumes:
   letsencrypt: {}

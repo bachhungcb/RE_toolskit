@@ -1,6 +1,17 @@
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import type { IdaAnalysis, InboxFile, Iocs, Limits, Me, ResultFile, Sample } from '@/lib/types';
+import type {
+  IdaAnalysis,
+  InboxFile,
+  IntelJob,
+  IntelJobDetail,
+  IntelSources,
+  Iocs,
+  Limits,
+  Me,
+  ResultFile,
+  Sample,
+} from '@/lib/types';
 
 // Query keys in one place so invalidation never drifts from the fetchers.
 export const qk = {
@@ -13,6 +24,9 @@ export const qk = {
   ida: (sha: string) => ['sample', sha, 'ida'] as const,
   limits: ['limits'] as const,
   inbox: ['inbox'] as const,
+  intelJobs: ['intel'] as const,
+  intelJob: (id: string) => ['intel', id] as const,
+  intelSources: ['intel', 'sources'] as const,
 };
 
 const isActive = (s?: Pick<Sample, 'status'>) => s?.status === 'queued' || s?.status === 'running';
@@ -89,6 +103,35 @@ export function useInbox() {
   return useQuery({
     queryKey: qk.inbox,
     queryFn: () => api<{ files: InboxFile[] }>('/api/inbox').then((r) => r.files),
+  });
+}
+
+const intelActive = (s?: { status: string }) => s?.status === 'queued' || s?.status === 'running';
+
+/** Domain / IP assessment jobs (newest first). */
+export function useIntelJobs() {
+  return useQuery({
+    queryKey: qk.intelJobs,
+    queryFn: ({ signal }) => api<{ jobs: IntelJob[] }>('/api/intel', { signal }).then((r) => r.jobs),
+    refetchInterval: (query) => (query.state.data?.some(intelActive) ? 3000 : false),
+  });
+}
+
+/** One job with its (partial while running) results; polls until it ends. */
+export function useIntelJob(id: string) {
+  return useQuery({
+    queryKey: qk.intelJob(id),
+    queryFn: ({ signal }) => api<IntelJobDetail>(`/api/intel/${id}`, { signal }),
+    refetchInterval: (query) => (intelActive(query.state.data?.job) ? 2500 : false),
+  });
+}
+
+/** Which intel sources the worker has keys for (empty when it is not running). */
+export function useIntelSources() {
+  return useQuery({
+    queryKey: qk.intelSources,
+    queryFn: () => api<IntelSources>('/api/intel/sources'),
+    staleTime: 30_000,
   });
 }
 

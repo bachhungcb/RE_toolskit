@@ -268,3 +268,19 @@ th[aria-sort] .th-arrow { opacity: 1; color: var(--accent); }
   .otp-boxes { gap: 5px; }
   .otp-boxes input.otp-box { width: 38px; height: 46px; font-size: 19px; }
 }
+
+/* ---------- domain / IP assessment ---------- */
+textarea {
+  font: 12.5px/1.5 var(--mono); color: inherit; width: 100%; min-height: 170px; resize: vertical;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+}
+textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.intel-form { display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 16px; }
+.intel-form .opts > * + * { margin-top: 10px; }
+.intel-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
+.intel-text > div + div { margin-top: 2px; }
+.intel-detail h3 { margin: 0 0 6px; color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; }
+.intel-detail .panel.flat { min-width: 0; }
+.intel-desc { max-width: 520px; }
+.src-list { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 800px) { .intel-form { grid-template-columns: 1fr; } }
