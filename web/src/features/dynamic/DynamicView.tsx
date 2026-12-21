@@ -104,16 +104,86 @@ const regColumns: Columns<DynRegistryIoc> = [
   { accessorKey: 'process', header: 'Tiến trình', cell: ({ getValue }) => <span className="mono small">{(getValue() as string) || '—'}</span> },
 ];
 
-const procColumns: Columns<DynProcess> = [
-  { accessorKey: 'pid', header: 'PID' },
-  { accessorKey: 'parent_pid', header: 'PPID', cell: ({ getValue }) => <span>{(getValue() as number | null) ?? '—'}</span> },
-  { accessorKey: 'name', header: 'Tên', cell: ({ getValue }) => <span className="mono">{String(getValue())}</span> },
-  {
-    accessorKey: 'command_line',
-    header: 'Command line',
-    cell: ({ row }) => <span className="mono small break">{row.original.command_line || row.original.image || '—'}</span>,
-  },
-];
+// Children that usually mean "the sample is doing something" (PMA ch.3: watch the process tree).
+const NOISY_CHILD = /^(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|schtasks|reg|net1?|sc|vssadmin|bitsadmin|certutil|wmic|taskkill|attrib|icacls|bcdedit|whoami)\.exe$/i;
+
+interface PNode {
+  p: DynProcess;
+  children: PNode[];
+}
+
+/** Build the tree from pid / parent_pid; a process whose parent is not in the list is a root. */
+function buildTree(procs: DynProcess[]): PNode[] {
+  const nodes = new Map<number, PNode>();
+  procs.forEach((p) => nodes.set(p.pid, { p, children: [] }));
+  const roots: PNode[] = [];
+  nodes.forEach((n) => {
+    const parent = n.p.parent_pid != null && n.p.parent_pid !== n.p.pid ? nodes.get(n.p.parent_pid) : undefined;
+    (parent ? parent.children : roots).push(n);
+  });
+  return roots;
+}
+
+/** Count file / registry events per PID ("name (pid)" in the IOC rows). */
+function activityByPid(rows: { process?: string }[]) {
+  const m = new Map<number, number>();
+  rows.forEach((r) => {
+    const pid = Number(/\((\d+)\)\s*$/.exec(r.process ?? '')?.[1]);
+    if (pid) m.set(pid, (m.get(pid) ?? 0) + 1);
+  });
+  return m;
+}
+
+function ProcessNode({ n, root, files, regs, depth }: { n: PNode; root: boolean; files: Map<number, number>; regs: Map<number, number>; depth: number }) {
+  const [open, setOpen] = useState(depth < 6);
+  const { p } = n;
+  const nf = files.get(p.pid) ?? 0;
+  const nr = regs.get(p.pid) ?? 0;
+  const flag = !root && NOISY_CHILD.test(p.name);
+  const cmd = p.command_line || p.image;
+  return (
+    <li>
+      <div className={`pnode${root ? ' root' : ''}${flag ? ' flag' : ''}`}>
+        <div className="phead">
+          {n.children.length ? (
+            <button type="button" className="ptoggle" onClick={() => setOpen(!open)} aria-label={open ? 'Thu gọn' : 'Mở rộng'}>
+              {open ? '▾' : '▸'}
+            </button>
+          ) : null}
+          <span className="pname">{p.name}</span>
+          <span className="muted small">PID {p.pid}</span>
+          {root ? <span className="badge">mẫu</span> : null}
+          {flag ? <SeverityBadge severity="warn">tiến trình con đáng chú ý</SeverityBadge> : null}
+          {nf ? <span className="badge">{nf} file</span> : null}
+          {nr ? <span className="badge">{nr} registry</span> : null}
+          {n.children.length && !open ? <span className="muted small">{n.children.length} tiến trình con</span> : null}
+        </div>
+        {cmd && cmd !== p.name ? <div className="pcmd">{cmd}</div> : null}
+      </div>
+      {n.children.length && open ? (
+        <ul>
+          {n.children.map((c) => (
+            <ProcessNode key={c.p.pid} n={c} root={false} files={files} regs={regs} depth={depth + 1} />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+function ProcessTree({ procs, files, regs }: { procs: DynProcess[]; files: { process?: string }[]; regs: { process?: string }[] }) {
+  const roots = useMemo(() => buildTree(procs), [procs]);
+  const f = useMemo(() => activityByPid(files), [files]);
+  const r = useMemo(() => activityByPid(regs), [regs]);
+  if (!procs.length) return <div className="muted">Không có.</div>;
+  return (
+    <ul className="ptree">
+      {roots.map((n) => (
+        <ProcessNode key={n.p.pid} n={n} root files={f} regs={r} depth={0} />
+      ))}
+    </ul>
+  );
+}
 
 function agentOnline(info?: DynInfo) {
   const seen = info?.agent?.last_seen;
@@ -281,7 +351,7 @@ export default function DynamicView({ sample }: { sample: Sample }) {
           </Panel>
 
           <Panel title="Cây tiến trình">
-            <DataTable data={d.process_context} columns={procColumns} empty="Không có." />
+            <ProcessTree procs={d.process_context} files={d.filesystem} regs={d.registry} />
           </Panel>
 
           <Panel title="Hệ thống tệp">

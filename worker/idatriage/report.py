@@ -1,7 +1,9 @@
 """Turn IDA's JSON export into evidence for the sample's report and IOCs.
 
 Adds to the files the main engine already wrote (same names, so the web UI
-picks them up): a section appended to malware_report_<name>.md, and to
+picks them up): IDA blocks merged into the matching sections of
+malware_report_<name>.md (conclusion, static analysis, behaviors, IOCs,
+ATT&CK, scoring, methodology), and to
 IOCs_<name>.json: network / file / registry / mutex indicators found in
 strings that CODE references (higher confidence than a raw string dump),
 MITRE techniques backed by call sites, an "IDA Pro" alert list and an `ida`
@@ -282,80 +284,211 @@ def summarize(data, caps, anti, beh=()):
     }
 
 
-def markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score, beh=(), known=()):
+IDA_BEGIN, IDA_END = "<!-- ida:begin -->", "<!-- ida:end -->"
+IDA_ROW = re.compile(r"^\| \+\d+ \| IDA Pro: ")
+
+
+def _verdict(score):
+    """Same thresholds as the main engine's verdict (without the VirusTotal override)."""
+    return ("LOW — likely benign" if score <= 2 else "MODERATE — some suspicious indicators" if score <= 4
+            else "HIGH — likely malicious" if score <= 6 else "CRITICAL — strong malware indicators" if score <= 8
+            else "CRITICAL — confirmed malicious behavior")
+
+
+def _mt(m):
+    return f"{m[0]} {_md(m[1])}" if m else "—"
+
+
+def _code_block(f):
+    lines = (f.get("code") or "").splitlines()[:60]
+    more = len((f.get("code") or "").splitlines()) > 60 or f.get("truncated")
+    return (["```c" if f.get("kind") == "pseudocode" else "```asm"] + [ln[:200] for ln in lines]
+            + (["// … (rút gọn, xem ida_pseudocode.c)"] if more else []) + ["```"])
+
+
+def ida_parts(data, caps, anti, net, files, reg, mutex, added, base_score, score, beh=(), known=(), mitre_new=()):
+    """Markdown blocks keyed by the report section they belong to (merged in place by merge_markdown)."""
     m = data.get("meta", {})
     st = data.get("stats", {})
-    L = ["", "---", "", "## IDA Pro — advanced static analysis", "",
-         f"IDA {_md(m.get('ida_version'))} headless (batch mode, no execution), "
-         f"{_md(m.get('file_format'))}, {_md(m.get('processor'))} {m.get('bits', '')}-bit, "
-         f"image base {_md(m.get('imagebase'))}. Decompiler: {'yes' if data.get('decompiler') else 'no (disassembly shown)'}.",
-         "",
-         f"Functions: {st.get('functions', 0):,} ({st.get('library_functions', 0):,} library, "
-         f"{st.get('thunks', 0):,} thunks) · imports: {st.get('imports', 0):,} · strings: {st.get('strings_total', 0):,} · "
-         f"auto-analysis {data.get('timing', {}).get('auto_analysis_s', '?')} s", ""]
-    if added:
-        L += [f"> Score raised from {base_score} to {score}/10 by IDA evidence (APIs resolved at runtime, "
-              "anti-analysis code).", ""]
+    new_beh = [h for h in beh if h["id"] not in known]
+    P = {}
 
-    L += ["### Behavior rules (PMA ch. 11) on code evidence", ""]
+    # 1. Conclusion: what IDA added, in a few bullets.
+    S = ["**Bổ sung từ IDA Pro** (phân tích code tĩnh, không thực thi):", ""]
     if beh:
-        L += ["| Behavior | Rule | Functions | Evidence | ATT&CK |", "|---|---|---|---|---|"]
-        for h in beh:
-            mt = f"{h['mitre'][0]} {h['mitre'][1]}" if h.get("mitre") else "—"
-            tag = "" if h["id"] in known else " **(new: not seen by the import scan)**"
-            L.append(f"| {_md(h['family'])}: {_md(h['title'])}{tag} | `{h['id']}` "
-                     f"| {_md(', '.join(h.get('functions', [])[:5])) or '—'} | {_md('; '.join(h['evidence'][:4]))} | {_md(mt)} |")
-    else:
-        L.append("No behavior rule matched on code-referenced APIs and strings.")
-    L.append("")
-    if data.get("hook_patches"):
-        L += ["Functions writing a JMP opcode to memory (inline hook patch): " +
-              ", ".join(f"`{_md(x['func'])}` ({x['count']}×)" for x in data["hook_patches"][:8]), ""]
-
-    L += ["### Capabilities backed by call sites", ""]
+        S.append(f"- {len(beh)} hành vi PMA ch.11 có bằng chứng trên code"
+                 + (f", trong đó **{len(new_beh)} hành vi mới** quét import không thấy" if new_beh else "") + ".")
     if caps:
-        L += ["| Capability | APIs (imported) | Resolved at runtime | Functions | ATT&CK |", "|---|---|---|---|---|"]
-        for c in caps:
-            mt = f"{c['mitre'][0]} {c['mitre'][1]}" if c["mitre"] else "—"
-            L.append(f"| {_md(c['category'])} | {_md(', '.join(c['apis'][:8]))} | {_md(', '.join(c['dynamic_apis'][:8])) or '—'} "
-                     f"| {c['function_count']} ({_md(', '.join(c['functions'][:4]))}) | {_md(mt)} |")
-    else:
-        L.append("No suspicious API is referenced by code.")
-    L.append("")
-
+        S.append("- Năng lực có call site: " + _md(", ".join(c["category"] for c in caps[:8])) + ".")
     if anti:
-        L += ["### Anti-analysis", ""]
-        for a in anti:
-            L.append(f"- **{_md(a['label'])}** — {_md(', '.join(a['functions'][:6]))}")
-        L.append("")
-    if data.get("xor_functions"):
-        L += ["### Possible encoding loops (XOR with distinct operands)", ""]
-        L += [f"- `{_md(x['func'])}` @{x['ea']}: {x['xor']} XOR, {x['size']} bytes" for x in data["xor_functions"][:10]]
-        L.append("")
+        S.append("- Chống phân tích: " + _md(", ".join(a["label"] for a in anti[:6])) + ".")
+    nioc = len(net) + len(files) + len(reg) + len(mutex)
+    if nioc:
+        S.append(f"- {nioc} IOC nằm trong chuỗi được code tham chiếu (độ tin cậy cao hơn chuỗi thô).")
+    if added:
+        S.append(f"- Điểm tăng từ {base_score} lên **{score}/10** nhờ bằng chứng IDA.")
+    if len(S) == 2:
+        S.append("- IDA không tìm thấy bằng chứng bổ sung.")
+    P["1"] = S
 
-    if net or files or reg or mutex:
-        L += ["### IOCs from code-referenced strings", ""]
-        L += [f"- {n['type']} `{_md(n['defanged'])}` — {_md(n['source'])}" for n in net[:100]]
-        L += [f"- path `{_md(f['path'])}` — {_md(f['behavior'])}" for f in files[:100]]
-        L += [f"- registry `{_md(r['key'])}` — {_md(r['behavior'])}" for r in reg[:100]]
-        L += [f"- mutex `{_md(x['value'])}` — {_md(x['process'])}" for x in mutex[:50]]
-        L.append("")
-
+    # 3. Static analysis: the IDA subsection (overview, capabilities, anti-analysis, key functions).
+    S = ["### IDA Pro — phân tích tĩnh nâng cao", "",
+         "| Thuộc tính | Giá trị |", "|---|---|",
+         f"| Phiên bản | IDA {_md(m.get('ida_version'))} headless (batch, không thực thi) |",
+         f"| Định dạng | {_md(m.get('file_format'))}, {_md(m.get('processor'))} {m.get('bits', '')}-bit |",
+         f"| Image base | `{_md(m.get('imagebase'))}` |",
+         f"| Decompiler | {'có' if data.get('decompiler') else 'không (hiển thị disassembly)'} |",
+         f"| Hàm | {st.get('functions', 0):,} ({st.get('library_functions', 0):,} thư viện, {st.get('thunks', 0):,} thunk) |",
+         f"| Import / chuỗi | {st.get('imports', 0):,} / {st.get('strings_total', 0):,} |",
+         f"| Auto-analysis | {data.get('timing', {}).get('auto_analysis_s', '?')} s |", ""]
+    S += ["#### Năng lực có call site", ""]
+    if caps:
+        S += ["| Năng lực | API (import) | Resolve lúc chạy | Hàm gọi | ATT&CK |", "|---|---|---|---|---|"]
+        for c in caps:
+            S.append(f"| {'**' + _md(c['category']) + '**' if c.get('high_risk') else _md(c['category'])} "
+                     f"| {_md(', '.join(c['apis'][:8])) or '—'} | {_md(', '.join(c['dynamic_apis'][:8])) or '—'} "
+                     f"| {c['function_count']} ({_md(', '.join(c['functions'][:4]))}) | {_mt(c['mitre'])} |")
+    else:
+        S.append("Không có API đáng ngờ nào được code gọi.")
+    S.append("")
+    if anti or data.get("xor_functions"):
+        S += ["#### Chống phân tích và mã hoá", "", "| Kỹ thuật | Hàm |", "|---|---|"]
+        S += [f"| {_md(a['label'])} | {_md(', '.join(a['functions'][:6]))} |" for a in anti]
+        S += [f"| Vòng XOR nghi vấn ({x['xor']} XOR, {x['size']} byte) | `{_md(x['func'])}` @{x['ea']} |"
+              for x in data.get("xor_functions", [])[:10]]
+        S.append("")
     keyf = data.get("key_functions", [])
     if keyf:
-        L += ["### Key functions", "",
-              "Ranked by suspicious API calls, IOC-like strings, XOR loops and anti-analysis instructions. "
-              "Full code in `ida_pseudocode.c` and the IDA tab.", ""]
+        S += ["#### Hàm quan trọng", "",
+              "Xếp hạng theo lời gọi API đáng ngờ, chuỗi giống IOC, vòng XOR và lệnh chống phân tích. "
+              "Bấm vào từng hàm để xem code; bản đầy đủ ở `ida_pseudocode.c` và phụ lục IDA bên dưới.", "",
+              "| Hàm | Địa chỉ | Điểm | Lý do |", "|---|---|---|---|"]
+        S += [f"| `{_md(f['name'])}` | `{f['ea']}` | {f['score']} | {_md('; '.join(f.get('reasons') or [])[:300])} |"
+              for f in keyf[:8]]
+        S.append("")
         for f in keyf[:8]:
-            L += [f"#### `{_md(f['name'])}` @{f['ea']} (score {f['score']})", "",
-                  "- " + _md("; ".join(f.get("reasons") or [])), ""]
-            lines = (f.get("code") or "").splitlines()[:40]
-            L += ["```c" if f.get("kind") == "pseudocode" else "```asm"] + [ln[:200] for ln in lines] + \
-                 (["// … (truncated, see ida_pseudocode.c)"] if len(lines) == 40 or f.get("truncated") else []) + ["```", ""]
+            S += [f"<details><summary><code>{_md(f['name'])}</code> @{f['ea']} (điểm {f['score']})</summary>", ""]
+            S += _code_block(f) + ["", "</details>", ""]
+    P["3"] = S
+
+    # 3b. Behaviors: rules confirmed on code.
+    S = ["### Xác nhận trên code (IDA Pro)", ""]
+    if beh:
+        S += ["| Hành vi | Rule | Hàm | Bằng chứng | ATT&CK |", "|---|---|---|---|---|"]
+        for h in beh:
+            tag = "" if h["id"] in known else " **(mới)**"
+            S.append(f"| {_md(h['family'])}: {_md(h['title'])}{tag} | `{h['id']}` "
+                     f"| {_md(', '.join(h.get('functions', [])[:5])) or '—'} | {_md('; '.join(h['evidence'][:4]))} "
+                     f"| {_mt(h.get('mitre'))} |")
+        if new_beh:
+            S += ["", "**(mới)**: quét import không thấy, chỉ lộ ra khi xem API được resolve lúc chạy hoặc chuỗi trong code."]
+    else:
+        S.append("Không rule hành vi nào khớp trên API và chuỗi được code tham chiếu.")
+    if data.get("hook_patches"):
+        S += ["", "Hàm ghi opcode JMP vào bộ nhớ (vá inline hook): " +
+              ", ".join(f"`{_md(x['func'])}` ({x['count']}×)" for x in data["hook_patches"][:8])]
+    S.append("")
+    P["3b"] = S
+
+    # 5. IOCs from code-referenced strings.
+    if nioc:
+        S = ["### IOC từ chuỗi được code tham chiếu (IDA Pro)", "", "| Loại | Giá trị | Nguồn / ý nghĩa |", "|---|---|---|"]
+        S += [f"| {n['type']} | `{_md(n['defanged'])}` | {_md(n['source'])} |" for n in net[:100]]
+        S += [f"| path | `{_md(f['path'])}` | {_md(f['behavior'])} |" for f in files[:100]]
+        S += [f"| registry | `{_md(r['key'])}` | {_md(r['behavior'])} |" for r in reg[:100]]
+        S += [f"| mutex | `{_md(x['value'])}` | {_md(x['process'])} |" for x in mutex[:50]]
+        S.append("")
+        P["5"] = S
+
+    # 6. ATT&CK techniques only IDA found.
+    if mitre_new:
+        S = ["### Bổ sung từ IDA Pro", "", "| Technique ID | Name | Evidence |", "|---|---|---|"]
+        S += [f"| {t['technique_id']} | {_md(t['technique_name'])} | {_md(t['evidence'])} |" for t in mitre_new]
+        S.append("")
+        P["6"] = S
+
+    # 10. Methodology.
+    S = [f"- IDA Pro {_md(m.get('ida_version'))} headless (batch mode, không thực thi), "
+         f"rule hành vi PMA ch.11 chạy lại trên bằng chứng code"]
     if data.get("errors"):
-        L += ["<details><summary>IDA script warnings</summary>", ""] + \
-             [f"- {_md(e)[:300]}" for e in data["errors"][:20]] + ["", "</details>", ""]
-    return L
+        S += ["", f"<details><summary>Cảnh báo từ script IDA ({len(data['errors'])})</summary>", ""] + \
+             [f"- {_md(e)[:300]}" for e in data["errors"][:20]] + ["", "</details>"]
+    S.append("")
+    P["10"] = S
+    return P
+
+
+_CONCLUSIONS = {7: "Mẫu có dấu hiệu mã độc rõ ràng.", 4: "Mẫu có một số dấu hiệu đáng ngờ cần điều tra thêm.",
+                0: "Không phát hiện dấu hiệu mã độc rõ ràng từ phân tích tĩnh."}
+_SECTION_RE = {"1": r"## 1\.", "3": r"## 3\.", "3b": r"## 3b\.", "5": r"## 5\.", "6": r"## 6\.", "10": r"## 10\."}
+_FALLBACK = {"3b": "3", "6": "5"}
+
+
+def _section_end(lines, key):
+    pat = re.compile(r"^" + _SECTION_RE[key] + r"\s")
+    for i, ln in enumerate(lines):
+        if pat.match(ln):
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("## "):
+                j += 1
+            while j > i + 1 and not lines[j - 1].strip():   # keep the block before trailing blank lines
+                j -= 1
+            return j
+    return None
+
+
+def merge_markdown(text, parts, base_score, score, alerts):
+    """Put each IDA block at the end of its report section instead of one trailing chapter.
+
+    Blocks are wrapped in <!-- ida:begin/end --> so a re-run replaces them; a section the
+    report does not have (other engines' layouts) falls back to an "IDA Pro" chapter at the end.
+    """
+    text = re.sub(r"\n*" + re.escape(IDA_BEGIN) + r".*?" + re.escape(IDA_END) + r"\n*", "\n\n", text, flags=re.S)
+    text = re.sub(r"\n---\n\n## IDA Pro — advanced static analysis\n.*?(?=\n---\n\n## |\Z)", "", text, flags=re.S)
+    lines = [ln for ln in text.split("\n") if not IDA_ROW.match(ln)]
+
+    leftover = []
+    order = ["10", "6", "5", "3b", "3", "1"]          # bottom-up so earlier indexes stay valid
+    blocks = {k: list(v) for k, v in parts.items()}
+    for k, fb in _FALLBACK.items():                    # missing section: join its fallback's block
+        if k in blocks and _section_end(lines, k) is None:
+            blocks.setdefault(fb, [])
+            blocks[fb] = (blocks[fb] + [""] + blocks.pop(k)) if fb == "3" and k == "3b" else blocks[fb] + blocks.pop(k)
+    for k in order:
+        if k not in blocks:
+            continue
+        j = _section_end(lines, k)
+        if j is None:
+            leftover += blocks[k]
+            continue
+        lines[j:j] = ["", IDA_BEGIN, ""] + blocks[k] + ["", IDA_END]
+
+    # Scoring: IDA rows in the "raise" table, then the new score everywhere it is shown.
+    if any(a["points"] for a in alerts):
+        rows = [f"| +{a['points']} | IDA Pro: {_md(a['title'][:150])} |"
+                for a in alerts if a["points"]]
+        for i, ln in enumerate(lines):
+            if ln.startswith("### Tăng điểm nghi ngờ"):
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("|"):
+                    j += 1
+                while j < len(lines) and lines[j].startswith("|"):
+                    j += 1
+                lines[j:j] = rows
+                break
+    out = "\n".join(lines)
+    if score != base_score:
+        v = _verdict(score)
+        note = f" (tĩnh {base_score} + IDA {score - base_score})"
+        out = re.sub(r"^\| Score \| \*\*\d+/10\*\* — .*\|$", f"| Score | **{score}/10** — {v}{note} |", out, count=1, flags=re.M)
+        out = re.sub(r"^\*\*Score: \d+/10 — [^*]*\*\*.*$", f"**Score: {score}/10 — {v}**{note}", out, count=1, flags=re.M)
+        # The conclusion sentence follows the same thresholds as the main engine.
+        for old in _CONCLUSIONS.values():
+            out = out.replace(f"**{old}**", f"**{_CONCLUSIONS[7 if score >= 7 else 4 if score >= 4 else 0]}**", 1)
+        out = re.sub(r"Điểm đánh giá: \d+/10(?: \(sau khi bổ sung IDA Pro\))?\.", f"Điểm đánh giá: {score}/10 (sau khi bổ sung IDA Pro).", out, count=1)
+    if leftover:
+        out = out.rstrip("\n") + "\n\n" + "\n".join([IDA_BEGIN, "", "## IDA Pro", ""] + leftover + [IDA_END]) + "\n"
+    return re.sub(r"\n{3,}", "\n\n", out)
 
 
 def write_pseudocode(data, path):
@@ -402,6 +535,23 @@ def merge(outdir, data, base_score, max_points, outputs):
     added = sum(a["points"] for a in alerts)
     score = min(10, base_score + added)
 
+    # ATT&CK techniques backed by IDA evidence that the main engine did not map.
+    known_t = {x.get("technique_id") for x in (iocs or {}).get("mitre_attck", [])}
+    mitre_new = []
+
+    def add_t(mitre, evidence):
+        if mitre and mitre[0] not in known_t:
+            known_t.add(mitre[0])
+            mitre_new.append({"technique_id": mitre[0], "technique_name": mitre[1], "evidence": evidence})
+    for c in caps:
+        add_t(c["mitre"], f"IDA: {', '.join((c['apis'] + c['dynamic_apis'])[:5])} called from "
+                          f"{', '.join(c['functions'][:3]) or 'code'}")
+    for h in beh:
+        add_t(h["mitre"], f"IDA {h['id']}: {'; '.join(h['evidence'][:3])}"
+                          + (f" in {', '.join(h['functions'][:3])}" if h["functions"] else ""))
+    for a in anti:
+        add_t(a["mitre"], f"IDA: {a['label']} in {', '.join(a['functions'][:3])}")
+
     if iocs is not None:
         # Behaviors: annotate the main engine's hits with IDA functions, append new ones.
         by_id = {b.get("id"): b for b in iocs.get("behaviors", [])}
@@ -435,27 +585,7 @@ def merge(outdir, data, base_score, max_points, outputs):
         iocs["tools"] = [t for t in iocs.get("tools", []) if t.get("tool") != TOOL] + [{
             "tool": TOOL, "inputs": 1, "status": "ok", "rows": data.get("stats", {}).get("functions", 0),
             "alerts": len(alerts), "outputs": outputs, "runs": 1}]
-        known_t = {x.get("technique_id") for x in iocs.get("mitre_attck", [])}
-        for c in caps:
-            if c["mitre"] and c["mitre"][0] not in known_t:
-                known_t.add(c["mitre"][0])
-                iocs.setdefault("mitre_attck", []).append({
-                    "technique_id": c["mitre"][0], "technique_name": c["mitre"][1],
-                    "evidence": f"IDA: {', '.join((c['apis'] + c['dynamic_apis'])[:5])} called from "
-                                f"{', '.join(c['functions'][:3]) or 'code'}"})
-        for h in beh:
-            if h["mitre"] and h["mitre"][0] not in known_t:
-                known_t.add(h["mitre"][0])
-                iocs.setdefault("mitre_attck", []).append({
-                    "technique_id": h["mitre"][0], "technique_name": h["mitre"][1],
-                    "evidence": f"IDA {h['id']}: {'; '.join(h['evidence'][:3])}"
-                                + (f" in {', '.join(h['functions'][:3])}" if h["functions"] else "")})
-        for a in anti:
-            if a["mitre"] and a["mitre"][0] not in known_t:
-                known_t.add(a["mitre"][0])
-                iocs.setdefault("mitre_attck", []).append({
-                    "technique_id": a["mitre"][0], "technique_name": a["mitre"][1],
-                    "evidence": f"IDA: {a['label']} in {', '.join(a['functions'][:3])}"})
+        iocs.setdefault("mitre_attck", []).extend(mitre_new)
         iocs["ida"] = summarize(data, caps, anti, beh)
         if added:
             sc = iocs.setdefault("scoring", {"breakdown": [], "trust_reductions": [], "max": 10})
@@ -469,8 +599,8 @@ def merge(outdir, data, base_score, max_points, outputs):
     if md:
         with open(md, encoding="utf-8") as f:
             text = f.read()
-        _atomic_write(md, text + "\n".join(markdown(data, caps, anti, net, files, reg, mutex, added, base_score, score,
-                                                    beh, known)))
+        parts = ida_parts(data, caps, anti, net, files, reg, mutex, added, base_score, score, beh, known, mitre_new)
+        _atomic_write(md, merge_markdown(text, parts, base_score, score, alerts))
     print(f"  IDA evidence: {len(beh)} behavior rule(s), {len(caps)} capability group(s), "
           f"{len(anti)} anti-analysis finding(s), "
           f"{len(net)} network / {len(files)} file / {len(reg)} registry / {len(mutex)} mutex IOC(s) from code xrefs")

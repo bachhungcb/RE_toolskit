@@ -227,12 +227,67 @@ th[aria-sort] .th-arrow { opacity: 1; color: var(--accent); }
 .cursor { animation: pulse 1s steps(2) infinite; }
 
 .md { line-height: 1.6; overflow-wrap: anywhere; }
-.md table { margin: 10px 0; font-size: 13px; display: block; overflow-x: auto; }
+.md table { margin: 10px 0; font-size: 13px; display: block; overflow-x: auto; border-collapse: collapse; max-width: 100%; }
+.md th, .md td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+.md th { background: var(--panel-2); font-weight: 600; white-space: nowrap; }
+.md tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
+.md tbody tr:hover { background: rgba(79, 179, 255, 0.06); }
+.md details { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin: 8px 0; background: var(--panel-2); }
+.md details > summary { cursor: pointer; color: var(--accent); }
+.md details[open] > summary { margin-bottom: 6px; }
+.md h3 { font-size: 14.5px; margin-top: 1.4em; }
+.md h4 { font-size: 13.5px; margin: 1.2em 0 0.4em; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
 .md pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; }
 .md code { background: var(--bg); padding: 1px 4px; border-radius: 4px; }
 .md pre code { padding: 0; background: none; }
 .md h1, .md h2 { border-bottom: 1px solid var(--line); padding-bottom: 4px; margin-top: 1.4em; }
 .md blockquote { border-left: 3px solid var(--line); margin: 0; padding-left: 12px; color: var(--muted); }
+
+/* ---------- report tab: TOC + sections ---------- */
+button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-align: left; }
+button.link:hover { text-decoration: underline; }
+.report-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 18px; align-items: start; }
+.report-toc { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 10px 12px; background: var(--panel-2); font-size: 13px; }
+.report-toc ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.report-toc li { margin: 3px 0; }
+.report-toc li button { color: var(--text); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-toc li.lvl3 { padding-left: 14px; }
+.report-toc li.lvl3 button { color: var(--muted); font-size: 12.5px; }
+.report-toc li.ida button { color: #c9a2ff; }
+.report-toc li button:hover { color: var(--accent); }
+.md.report h1 { margin-top: 0; }
+.md.report h2 { margin-top: 1.8em; padding: 6px 10px; border: 0; border-left: 3px solid var(--accent); background: var(--panel-2);
+  border-radius: 0 6px 6px 0; font-size: 16px; }
+.md.report h2, .md.report h3 { scroll-margin-top: 12px; }
+.md .ida-h { border-left: 3px solid #a87bff; padding-left: 8px; }
+.md .ida-h::before, .ida-tag { content: 'IDA'; display: inline-block; font-size: 10.5px; font-weight: 700; color: #120a20;
+  background: #a87bff; border-radius: 4px; padding: 0 5px; margin-right: 6px; vertical-align: 2px; }
+.md .ida-p { border-left: 3px solid #a87bff; padding-left: 10px; }
+.md .ida-p + ul { border-left: 3px solid #a87bff; margin-top: -0.6em; padding-left: 30px; }
+.md tr.ida-row td { color: #d6c2ff; }
+.md pre { max-height: 480px; }
+.report-appendix { margin-top: 24px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.report-appendix > summary { cursor: pointer; font-weight: 600; }
+.report-appendix[open] > summary { margin-bottom: 12px; }
+@media (max-width: 900px) {
+  .report-layout { grid-template-columns: 1fr; }
+  .report-toc { position: static; max-height: none; }
+}
+
+/* ---------- dynamic: process tree ---------- */
+.ptree, .ptree ul { list-style: none; margin: 0; padding: 0; }
+.ptree ul { margin-left: 10px; padding-left: 16px; border-left: 1px dashed var(--line); }
+.ptree li { position: relative; padding: 3px 0; }
+.ptree ul > li::before { content: ''; position: absolute; left: -16px; top: 15px; width: 12px; border-top: 1px dashed var(--line); }
+.ptree .pnode { display: inline-flex; flex-direction: column; gap: 1px; padding: 4px 9px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--panel-2); max-width: 100%; }
+.ptree .pnode.root { border-color: var(--accent-dim); }
+.ptree .pnode.flag { border-color: var(--warn); }
+.ptree .pnode .phead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.ptree .pnode .pname { font-weight: 600; font-family: var(--mono); }
+.ptree .pnode .pcmd { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.ptree .ptoggle { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 4px 0 0; font: inherit; width: 16px; }
 
 /* ---------- auth ---------- */
 .login { max-width: 360px; margin: 12vh auto 0; }
