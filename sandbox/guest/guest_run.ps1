@@ -17,6 +17,8 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Sample,
+    # The host only ever handles the sample XOR-encoded ($Sample + ".x"); decoded here.
+    [string]$XorKey = "",
     [int]$Duration = 120,
     [string]$Arguments = "",
     [string]$DllExport = "",
@@ -43,6 +45,19 @@ function Log([string]$m) {
     Add-Content -Path $logFile -Value $line -Encoding UTF8
 }
 function Fail([string]$m) { Log "ERROR $m"; [void]$errors.Add($m) }
+
+Add-Type -TypeDefinition @"
+public static class SbxXor {
+    public static void Apply(byte[] data, byte[] key) {
+        for (int i = 0; i < data.Length; i++) { data[i] ^= key[i % key.Length]; }
+    }
+}
+"@
+function Get-KeyBytes([string]$hex) {
+    $k = New-Object byte[] ($hex.Length / 2)
+    for ($i = 0; $i -lt $k.Length; $i++) { $k[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
+    return ,$k
+}
 
 function Find-Tool([string[]]$names) {
     foreach ($n in $names) {
@@ -175,6 +190,18 @@ $status = "ok"
 try {
     Log "guest_run start, sample=$Sample duration=$Duration admin=$($meta.is_admin)"
     if (-not $meta.is_admin) { Fail "not running as administrator: Procmon will not start (disable UAC, use an admin account)" }
+    $key = $null
+    if ($XorKey) {
+        $key = Get-KeyBytes $XorKey
+        $enc = "$Sample.x"
+        if (-not (Test-Path $enc)) { throw "encoded sample not found: $enc" }
+        $bytes = [System.IO.File]::ReadAllBytes($enc)
+        [SbxXor]::Apply($bytes, $key)
+        [System.IO.File]::WriteAllBytes($Sample, $bytes)
+        Remove-Item -Force $enc
+        $bytes = $null
+        Log "sample decoded ($((Get-Item $Sample).Length) bytes)"
+    }
     if (-not (Test-Path $Sample)) { throw "sample not found: $Sample" }
 
     $procmon = Find-Tool @("Procmon64.exe", "Procmon.exe")
@@ -275,9 +302,14 @@ try {
         try { $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $r.Path -ErrorAction Stop).Hash } catch {}
         $isPe = Is-PE $r.Path
         if ($r.Size -le 20MB -and $r.Size -le $budget -and $n -lt 200) {
-            $saved = ("{0:D3}_{1}.bin" -f $n, ([System.IO.Path]::GetFileName($r.Path) -replace '[^\w\.-]', '_'))
-            try { Copy-Item -LiteralPath $r.Path -Destination (Join-Path $dropDir $saved) -ErrorAction Stop; $budget -= $r.Size; $n++ }
-            catch { $saved = "" }
+            # XOR-encoded with the run key (.x) so the host's antivirus leaves the results alone.
+            $saved = ("{0:D3}_{1}.bin{2}" -f $n, ([System.IO.Path]::GetFileName($r.Path) -replace '[^\w\.-]', '_'), $(if ($key) { ".x" } else { "" }))
+            try {
+                $bytes = [System.IO.File]::ReadAllBytes($r.Path)
+                if ($key) { [SbxXor]::Apply($bytes, $key) }
+                [System.IO.File]::WriteAllBytes((Join-Path $dropDir $saved), $bytes)
+                $bytes = $null; $budget -= $r.Size; $n++
+            } catch { $saved = "" }
         }
         [void]$dropRows.Add([pscustomobject]@{ Path = $r.Path; Status = $st; Size = $r.Size; SHA256 = $hash; IsPE = $isPe; Saved = $saved })
     }

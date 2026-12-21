@@ -27,7 +27,7 @@ import zipfile
 
 from dynparse.analyze import analyze
 
-from .controller import VERSION, Run
+from .controller import VERSION, Run, xor_bytes
 
 UA = f"re-toolkit-sandbox-agent/{VERSION}"
 
@@ -114,21 +114,23 @@ class Agent:
         incoming = os.path.join(self.cfg["results_dir"], "_incoming")
         os.makedirs(incoming, exist_ok=True)
         safe = re.sub(r"[^\w.-]", "_", job["filename"])[-80:] or "sample"
-        path = os.path.join(incoming, f"{sha[:12]}_{safe}")
+        # XOR-encoded on disk: Windows Defender on the host would quarantine the raw sample.
+        path = os.path.join(incoming, f"{sha[:12]}_{safe}.x")
+        key = os.urandom(16)
         try:
             self.progress(jid, "đang tải mẫu về máy sandbox", force=True)
             data = self._req("GET", f"/api/agent/jobs/{jid}/sample", timeout=600)
             if hashlib.sha256(data).hexdigest() != sha:
                 raise RuntimeError("SHA-256 của mẫu tải về không khớp")
             with open(path, "wb") as f:
-                f.write(data)
+                f.write(xor_bytes(data, key))
             del data
 
             run = Run(self.cfg, path, duration=opts.get("duration"), args=opts.get("args", ""),
                       dll_export=opts.get("dll_export", ""), dump=bool(opts.get("dump")),
                       no_autoruns=bool(opts.get("no_autoruns")), log_stream=self.out,
                       on_log=lambda m: self.progress(jid, m), should_stop=lambda: self.cancelled,
-                      display_name=job["filename"])
+                      display_name=job["filename"], xor_key=key)
             try:
                 run_dir, meta = run.execute()
             finally:

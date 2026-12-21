@@ -37,20 +37,17 @@ def load_config(path):
     return cfg
 
 
-def file_hashes(path):
-    h = {"md5": hashlib.md5(), "sha1": hashlib.sha1(), "sha256": hashlib.sha256()}
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            for x in h.values():
-                x.update(chunk)
-    return {k: v.hexdigest() for k, v in h.items()}
+def xor_bytes(data, key):
+    """XOR with a repeating key (big-int trick: fast without numpy)."""
+    if not data:
+        return b""
+    ks = (key * (len(data) // len(key) + 1))[:len(data)]
+    return (int.from_bytes(data, "little") ^ int.from_bytes(ks, "little")).to_bytes(len(data), "little")
 
 
-def pe_kind(path):
-    """'exe', 'dll' or None, from the PE header (for samples without extension)."""
+def pe_kind(head):
+    """'exe', 'dll' or None, from the first bytes of a PE (for samples without extension)."""
     try:
-        with open(path, "rb") as f:
-            head = f.read(4096)
         if head[:2] != b"MZ":
             return None
         off = struct.unpack_from("<I", head, 0x3C)[0]
@@ -58,7 +55,7 @@ def pe_kind(path):
             return None
         chars = struct.unpack_from("<H", head, off + 22)[0]
         return "dll" if chars & 0x2000 else "exe"
-    except (OSError, struct.error):
+    except struct.error:
         return None
 
 
@@ -81,14 +78,29 @@ def _ps_quote(s):
 
 class Run:
     def __init__(self, cfg, sample, duration=None, args="", dll_export="", dump=False, keep_vm=False,
-                 no_autoruns=False, log_stream=sys.stdout, on_log=None, should_stop=None, display_name=None):
+                 no_autoruns=False, log_stream=sys.stdout, on_log=None, should_stop=None, display_name=None,
+                 xor_key=None):
+        """sample: path of the sample. With xor_key, that file holds the sample
+        XOR-encoded with this key (the agent never writes the raw malware on
+        the host, where Defender would quarantine it)."""
         self.cfg = cfg
         self.sample = os.path.abspath(sample)
         self.duration = int(duration or cfg["duration"])
         self.args, self.dll_export, self.dump, self.keep_vm = args, dll_export, dump, keep_vm
         self.no_autoruns = no_autoruns
         self.display_name = display_name or os.path.basename(self.sample)
-        self.hashes = file_hashes(self.sample)
+        with open(self.sample, "rb") as f:
+            data = f.read()
+        if xor_key:
+            self.key, raw = xor_key, xor_bytes(data, xor_key)
+        else:
+            self.key, raw = os.urandom(16), data
+        self.size = len(raw)
+        self.hashes = {"md5": hashlib.md5(raw).hexdigest(), "sha1": hashlib.sha1(raw).hexdigest(),
+                       "sha256": hashlib.sha256(raw).hexdigest()}
+        self.kind = pe_kind(raw[:4096])
+        self.encoded = data if xor_key else xor_bytes(raw, self.key)
+        del data, raw
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.run_id = f"{self.hashes['sha256'][:12]}-{stamp}"
         self.dir = os.path.join(cfg["results_dir"], self.hashes["sha256"], stamp)
@@ -118,12 +130,12 @@ class Run:
 
     def execute(self):
         cfg, vm = self.cfg, self.vm
-        kind = pe_kind(self.sample)
-        gname = guest_name(self.display_name, kind)
+        gname = guest_name(self.display_name, self.kind)
         gsample = self._guest(gname)
         run_meta = {
             "controller": f"dynsandbox v{VERSION}", "run_id": self.run_id,
-            "filename": self.display_name, "size": os.path.getsize(self.sample), **self.hashes,
+            "filename": self.display_name, "size": self.size, **self.hashes,
+            "xor_key": self.key.hex(),   # dropped files in guest/dropped/*.x are XOR-encoded with it
             "vm": os.path.basename(cfg["vmx"]), "snapshot": cfg["snapshot"], "duration": self.duration,
             "arguments": self.args, "dll_export": self.dll_export,
             "guest_ip": cfg.get("guest_ip", ""), "sinkhole_ip": (cfg.get("remnux") or {}).get("ip", ""),
@@ -139,10 +151,15 @@ class Run:
             self.log("guest ready")
             vm.mkdir(cfg["guest_workdir"])
             vm.copy_to_guest(GUEST_SCRIPT, self._guest("guest_run.ps1"))
-            vm.copy_to_guest(self.sample, gsample)
+            # Only the XOR-encoded copy ever touches the host disk; the guest decodes it.
+            enc_path = os.path.join(self.dir, "sample.x")
+            with open(enc_path, "wb") as f:
+                f.write(self.encoded)
+            vm.copy_to_guest(enc_path, gsample + ".x")
+            os.remove(enc_path)
 
             # The command goes through a .cmd file: vmrun loses quoting of arguments.
-            ps = [f"-Sample {_ps_quote(gsample)}", f"-Duration {self.duration}",
+            ps = [f"-Sample {_ps_quote(gsample)}", f"-XorKey {self.key.hex()}", f"-Duration {self.duration}",
                   f"-ToolsDir {_ps_quote(cfg['guest_tools'])}", f"-WorkDir {_ps_quote(cfg['guest_workdir'])}"]
             if self.args:
                 ps.append(f"-Arguments {_ps_quote(self.args)}")
