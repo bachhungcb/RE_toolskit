@@ -34,6 +34,10 @@ type Config struct {
 	KeepDumps      bool
 	// Most domains/IPs accepted in one assessment job.
 	IntelMaxTargets int
+	// Shared secret of the dynamic-analysis sandbox agent (empty = feature off).
+	DynAgentToken string
+	// Largest result zip the agent may upload.
+	DynMaxResultBytes int64
 }
 
 type App struct {
@@ -60,18 +64,24 @@ func loadConfig() Config {
 	if intelMax <= 0 || intelMax > 1000 {
 		intelMax = 200
 	}
+	dynMB, _ := strconv.ParseInt(env("DYN_MAX_RESULT_MB", "100"), 10, 64)
+	if dynMB <= 0 || dynMB > 1024 {
+		dynMB = 100
+	}
 	return Config{
-		Addr:            env("LISTEN_ADDR", ":8080"),
-		DataDir:         env("DATA_DIR", "/data"),
-		RedisAddr:       env("REDIS_ADDR", "redis:6379"),
-		AppSecret:       os.Getenv("APP_SECRET"),
-		MaxUploadBytes:  maxMB << 20,
-		CookieSecure:    env("COOKIE_SECURE", "true") == "true",
-		SessionTTL:      time.Duration(ttlH) * time.Hour,
-		VTEnabled:       env("VT_ENABLED", "false") == "true",
-		MaxDumpBytes:    dumpGB << 30,
-		KeepDumps:       env("KEEP_DUMPS", "false") == "true",
-		IntelMaxTargets: intelMax,
+		Addr:              env("LISTEN_ADDR", ":8080"),
+		DataDir:           env("DATA_DIR", "/data"),
+		RedisAddr:         env("REDIS_ADDR", "redis:6379"),
+		AppSecret:         os.Getenv("APP_SECRET"),
+		MaxUploadBytes:    maxMB << 20,
+		CookieSecure:      env("COOKIE_SECURE", "true") == "true",
+		SessionTTL:        time.Duration(ttlH) * time.Hour,
+		VTEnabled:         env("VT_ENABLED", "false") == "true",
+		MaxDumpBytes:      dumpGB << 30,
+		KeepDumps:         env("KEEP_DUMPS", "false") == "true",
+		IntelMaxTargets:   intelMax,
+		DynAgentToken:     os.Getenv("DYN_AGENT_TOKEN"),
+		DynMaxResultBytes: dynMB << 20,
 	}
 }
 
@@ -187,6 +197,18 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /api/intel/{id}", auth(a.handleIntelGet))
 	mux.Handle("DELETE /api/intel/{id}", auth(a.handleIntelDelete))
 	mux.Handle("GET /api/intel/{id}/{file}", auth(a.handleIntelFile))
+
+	// Dynamic analysis: started from the UI, executed by the sandbox agent on the analyst's PC.
+	mux.Handle("GET /api/dynamic/status", auth(a.handleDynStatus))
+	mux.Handle("DELETE /api/dynamic/{id}", auth(a.handleDynCancel))
+	mux.Handle("POST /api/samples/{sha}/dynamic", auth(a.handleDynCreate))
+	mux.Handle("GET /api/samples/{sha}/dynamic", auth(a.handleDynGet))
+	mux.Handle("GET /api/samples/{sha}/dynamic/files/{name}", auth(a.handleDynFile))
+	mux.Handle("POST /api/agent/claim", a.requireAgent(a.handleAgentClaim))
+	mux.Handle("POST /api/agent/jobs/{id}/progress", a.requireAgent(a.handleAgentProgress))
+	mux.Handle("GET /api/agent/jobs/{id}/sample", a.requireAgent(a.handleAgentSample))
+	mux.Handle("POST /api/agent/jobs/{id}/fail", a.requireAgent(a.handleAgentFail))
+	mux.Handle("PUT /api/agent/jobs/{id}/result", a.requireAgent(a.handleAgentResult))
 
 	return a.csrf(mux)
 }

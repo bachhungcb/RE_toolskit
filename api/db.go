@@ -67,6 +67,23 @@ CREATE TABLE IF NOT EXISTS intel_jobs(
 	finished_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS intel_jobs_created ON intel_jobs(created_at DESC);
+CREATE TABLE IF NOT EXISTS dynamic_jobs(
+	id          TEXT PRIMARY KEY,
+	sha256      TEXT NOT NULL,
+	status      TEXT NOT NULL,
+	options     TEXT NOT NULL,
+	progress    TEXT,
+	error       TEXT,
+	agent       TEXT,
+	score       INTEGER,
+	verdict     TEXT,
+	created_by  INTEGER,
+	created_at  INTEGER NOT NULL,
+	claimed_at  INTEGER,
+	finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS dynamic_jobs_sha ON dynamic_jobs(sha256, created_at DESC);
+CREATE INDEX IF NOT EXISTS dynamic_jobs_status ON dynamic_jobs(status, created_at);
 CREATE TABLE IF NOT EXISTS audit(
 	id      INTEGER PRIMARY KEY,
 	user_id INTEGER,

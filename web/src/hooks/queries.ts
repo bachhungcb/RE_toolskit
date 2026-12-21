@@ -1,6 +1,8 @@
 import { keepPreviousData, useQuery, type QueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type {
+  DynInfo,
+  DynIocs,
   IdaAnalysis,
   InboxFile,
   IntelJob,
@@ -22,6 +24,9 @@ export const qk = {
   iocs: (sha: string) => ['sample', sha, 'iocs'] as const,
   files: (sha: string) => ['sample', sha, 'files'] as const,
   ida: (sha: string) => ['sample', sha, 'ida'] as const,
+  dynamic: (sha: string) => ['sample', sha, 'dynamic'] as const,
+  dynamicIocs: (sha: string, jobId: string) => ['sample', sha, 'dynamic', 'iocs', jobId] as const,
+  dynamicReport: (sha: string, jobId: string) => ['sample', sha, 'dynamic', 'report', jobId] as const,
   limits: ['limits'] as const,
   inbox: ['inbox'] as const,
   intelJobs: ['intel'] as const,
@@ -91,6 +96,36 @@ export function useIda(sha: string, enabled: boolean) {
     queryKey: qk.ida(sha),
     queryFn: ({ signal }) => api<IdaAnalysis>(`/api/samples/${sha}/ida`, { signal }),
     enabled,
+    staleTime: Infinity,
+  });
+}
+
+const dynActive = (s?: { status: string }) => s?.status === 'queued' || s?.status === 'running';
+
+/** Dynamic-analysis jobs of a sample + agent state; polls while a job is queued/running. */
+export function useDynamic(sha: string) {
+  return useQuery({
+    queryKey: qk.dynamic(sha),
+    queryFn: ({ signal }) => api<DynInfo>(`/api/samples/${sha}/dynamic`, { signal }),
+    refetchInterval: (query) => (query.state.data?.jobs.some(dynActive) ? 3000 : 20_000),
+  });
+}
+
+/** Results of the latest finished run (keyed by job so a new run refetches). */
+export function useDynamicIocs(sha: string, jobId: string | undefined) {
+  return useQuery({
+    queryKey: qk.dynamicIocs(sha, jobId ?? ''),
+    queryFn: ({ signal }) => api<DynIocs>(`/api/samples/${sha}/dynamic/files/IOCs_dynamic.json`, { signal }),
+    enabled: !!jobId,
+    staleTime: Infinity,
+  });
+}
+
+export function useDynamicReport(sha: string, jobId: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.dynamicReport(sha, jobId ?? ''),
+    queryFn: ({ signal }) => api<string>(`/api/samples/${sha}/dynamic/files/report_dynamic.md`, { signal }),
+    enabled: enabled && !!jobId,
     staleTime: Infinity,
   });
 }

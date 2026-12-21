@@ -398,3 +398,105 @@ export interface IntelSources {
   max_targets: number;
   sources?: IntelSourcesState;
 }
+
+// ── Dynamic analysis (sandbox agent on the analyst's PC) ──
+
+export type DynStatus = 'queued' | 'running' | 'done' | 'error';
+
+export interface DynOptions {
+  duration: number;
+  args: string;
+  dll_export: string;
+  dump: boolean;
+  no_autoruns: boolean;
+}
+
+export interface DynJob {
+  id: string;
+  sha256: string;
+  status: DynStatus;
+  options: DynOptions;
+  progress: string | null;
+  error: string | null;
+  agent: string | null;
+  score: number | null;
+  verdict: string | null;
+  created_at: number;
+  claimed_at: number | null;
+  finished_at: number | null;
+}
+
+export interface DynAgent {
+  name: string;
+  version: string;
+  last_seen: number;
+}
+
+export interface DynInfo {
+  enabled: boolean;
+  agent: DynAgent | null;
+  jobs: DynJob[];
+  files: ResultFile[];
+}
+
+export interface DynBehavior {
+  id: string;
+  title: string;
+  severity: 'high' | 'medium' | 'low';
+  reference: string;
+  evidence: string[];
+}
+
+export interface DynNetworkIoc {
+  type: 'domain' | 'url' | 'ipv4' | 'tls_sni';
+  value: string;
+  defanged: string;
+  status?: string;
+  method?: string;
+  user_agent?: string;
+  ports?: number[];
+  confidence: string;
+  evidence: string;
+}
+
+export interface DynFileIoc {
+  path: string;
+  raw_path: string;
+  behavior: string;
+  process?: string;
+  sha256?: string;
+  size?: number | null;
+  new_path?: string;
+  confidence: string;
+}
+
+export interface DynRegistryIoc {
+  key: string;
+  behavior: string;
+  data?: string;
+  type?: string;
+  process?: string;
+  persistence?: boolean;
+}
+
+export interface DynProcess {
+  name: string;
+  pid: number;
+  parent_pid: number | null;
+  image: string;
+  command_line: string;
+}
+
+export interface DynIocs {
+  dynamic_score: number;
+  verdict: string;
+  run: { start_utc?: string; end_utc?: string; duration_s?: number; launcher?: string; snapshot?: string };
+  network: DynNetworkIoc[];
+  filesystem: DynFileIoc[];
+  registry: DynRegistryIoc[];
+  process_context: DynProcess[];
+  dropped_files: { path: string; sha256: string; size: number; is_pe: boolean }[];
+  persistence: { type: string; location: string; entry: string; launch: string }[];
+  behaviors: DynBehavior[];
+  signatures: { suricata: string[] };
+}

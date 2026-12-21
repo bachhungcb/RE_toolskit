@@ -1,0 +1,31 @@
+{
+  "vmrun": "C:\\Program Files (x86)\\VMware\\VMware Workstation\\vmrun.exe",
+  "vmx": "D:\\VMs\\Win10\\Win10.vmx",
+  "snapshot": "clean",
+  "guest_user": "analyst",
+  "guest_password": "CHANGE_ME",
+  "guest_workdir": "C:\\Sandbox",
+  "guest_tools": "C:\\Tools",
+  "guest_ip": "192.168.80.50",
+  "duration": 120,
+  "screenshots": 3,
+  "gui": false,
+  "boot_timeout": 300,
+  "extra_timeout": 900,
+  "results_dir": "D:\\sandbox-results",
+  "server": {
+    "url": "https://re.example.com",
+    "token": "DÁN_GIÁ_TRỊ_DYN_AGENT_TOKEN_TRONG_.env_CỦA_VPS",
+    "agent_name": "pc-lab",
+    "poll_seconds": 15,
+    "max_upload_mb": 95
+  },
+  "remnux": {
+    "enabled": true,
+    "ip": "<IP_ADDRESS>",
+    "ssh": "<ADDRESS>@<IP_ADDRESS>",
+    "ssh_key": "C:\\Users\\YOU\\.ssh\\id_ed25519",
+    "interface": "ens33",
+    "inetsim_log_dir": "/var/log/inetsim"
+  }
+}

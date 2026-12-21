@@ -1,6 +1,6 @@
 # RE_toolskit
 
-Web nội bộ để triage malware tĩnh: upload mẫu, xem tiến độ phân tích theo thời gian thực, đọc báo cáo Markdown và xuất IOC (`IOCs_<file>.json`). Engine là package Python `triage` (5 phase: định danh, VirusTotal tùy chọn, phân tích tĩnh PE/script/Office/ELF, deep analysis, trích IOC, báo cáo). **Mẫu không bao giờ được thực thi.**
+Web nội bộ để triage malware tĩnh: upload mẫu, xem tiến độ phân tích theo thời gian thực, đọc báo cáo Markdown và xuất IOC (`IOCs_<file>.json`). Engine là package Python `triage` (5 phase: định danh, VirusTotal tùy chọn, phân tích tĩnh PE/script/Office/ELF, deep analysis, trích IOC, báo cáo). **Mẫu không bao giờ được thực thi trên VPS**; phân tích động (tùy chọn) chạy mẫu trong VM sandbox trên máy phân tích của bạn, xem mục "Phân tích động".
 
 ## Kiến trúc
 
@@ -176,6 +176,21 @@ Cấu hình trong `.env` (đều tùy chọn): `VT_API_KEY` (dùng chung), `OTX_
 
 Lưu ý: `intelworker` là container duy nhất có internet theo mặc định (mạng `egress`), không mount mẫu. Bỏ tick "Truy cập trực tiếp" nếu không muốn server gửi request tới đối tượng (đối tượng sẽ thấy IP của VPS). Probe chặn mọi địa chỉ không công khai (chống SSRF vào mạng Docker nội bộ).
 
+## Phân tích động (tab "Phân tích động", PMA ch.3 / ch.14)
+
+Mẫu được **chạy thật trên máy phân tích của bạn**, không bao giờ trên VPS: VMware Workstation với VM Windows 10 (Procmon, Autoruns, snapshot sạch) và VM REMnux (INetSim + tcpdump), mạng host-only. Trên máy đó chạy agent `sandbox/` (Python, chỉ thư viện chuẩn), agent **chủ động gọi ra VPS** qua HTTPS bằng token nên máy lab không cần mở cổng nào.
+
+```
+Web: bấm "Chạy động" → job queued (SQLite)
+PC lab: python -m dynsandbox agent  ──HTTPS + Bearer DYN_AGENT_TOKEN──> POST /api/agent/claim
+  → tải mẫu → revert snapshot → Procmon/Regshot-style/Autoruns → chạy mẫu → pcap + log INetSim → screenshot
+  → dynparse (báo cáo, IOC, rule Suricata nháp) ngay trên PC → PUT kết quả (zip) → data/results/<sha>/dynamic/
+```
+
+Bật: tạo token `openssl rand -hex 32`, đặt `DYN_AGENT_TOKEN=` trong `.env` của VPS, `docker compose up -d api`; điền cùng token và URL web vào `sandbox/config.json` (khối `server`) trên PC rồi chạy `python -m dynsandbox agent --config config.json`. Hướng dẫn dựng VM, REMnux, cấu hình: `sandbox/README.md`.
+
+Tab hiển thị trạng thái agent, tiến độ từng bước, điểm động 0-10, hành vi `DYN-*` (persistence Run/service/AppInit/Winlogon/IFEO/LSA, scheduled task, thả và chạy PE, LOLBin, xoá shadow copy, tự xoá, DNS/HTTP/TLS/IP cứng, cổng lắng nghe), cây tiến trình, file, registry, rule Suricata, ảnh chụp màn hình; tải báo cáo `.md`, `IOCs_dynamic.json`, pcap. Job bị huỷ được từ web; job mà agent im lặng quá thời gian chạy + 1 giờ sẽ tự báo lỗi. File mẫu thả ra (dropped) chỉ được giữ trên PC lab, không tải lên VPS.
+
 ## Chạy thử trên máy (Docker Desktop)
 
 ```bash
@@ -191,9 +206,10 @@ Phát triển frontend: `cd web && npm install && npm run dev` (proxy `/api` t�
 
 ```
 api/       Go API (auth, MFA, upload, queue, SSE, CLI quản lý user)
+sandbox/   Phân tích động trên PC lab: dynsandbox (controller vmrun + agent), dynparse (parser Procmon/registry/pcap/INetSim → báo cáo + IOC), guest/guest_run.ps1
 worker/    Worker Python: inteltriage (đánh giá domain/IP), triage (file mẫu), behaviors (rule hành vi PMA ch.11, dùng chung), memtriage (memory dump, Volatility 3), idatriage (IDA Pro headless), toolrunner (tool ngoài cho artifact)
 tools/     tools.yml (khai báo tool + luật cảnh báo), fetch-ez.sh; binary của tool không đưa vào git
-web/       React SPA (src/app, src/features/{auth,samples,iocs,ida}, src/components, src/hooks)
+web/       React SPA (src/app, src/features/{auth,samples,iocs,ida,intel,dynamic}, src/components, src/hooks)
 deploy/    nginx (config, template, script chứng chỉ), certbot, Dockerfile của web, script setup VPS
 docker-compose.yml, docker-compose.vt.yml, docker-compose.ida.yml, .env.example
 ```
@@ -227,5 +243,11 @@ docker-compose.yml, docker-compose.vt.yml, docker-compose.ida.yml, .env.example
 | GET | `/api/intel/sources` | Worker có chạy không, nguồn nào đã có key |
 | GET / DELETE | `/api/intel/{id}` | Job + kết quả (từng phần khi đang chạy) / xóa |
 | GET | `/api/intel/{id}/report.xlsx`, `/api/intel/{id}/result.json` | Tải báo cáo Excel / JSON |
+| GET | `/api/dynamic/status` | Phân tích động có bật không, agent online, số job chờ/chạy |
+| POST | `/api/samples/{sha256}/dynamic` | `{duration, args, dll_export, no_autoruns}` xếp hàng một lần chạy động |
+| GET | `/api/samples/{sha256}/dynamic` | Lịch sử chạy, trạng thái agent, file kết quả |
+| GET | `/api/samples/{sha256}/dynamic/files/{name}` | `report_dynamic.md`, `IOCs_dynamic.json`, `suricata_dynamic.rules`, `network.pcap`, `shot_*.png`… |
+| DELETE | `/api/dynamic/{id}` | Huỷ job đang chờ/chạy |
+| POST / GET / PUT | `/api/agent/claim`, `/api/agent/jobs/{id}/{progress,sample,fail,result}` | Chỉ cho agent sandbox (header `Authorization: Bearer DYN_AGENT_TOKEN`) |
 
 Mọi request không phải GET phải có header `X-Requested-With: re-toolkit`.

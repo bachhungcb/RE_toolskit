@@ -284,3 +284,8 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .intel-desc { max-width: 520px; }
 .src-list { display: flex; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 800px) { .intel-form { grid-template-columns: 1fr; } }
+
+/* Dynamic analysis: VM screenshots */
+.dyn-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.dyn-shots a { display: flex; flex-direction: column; gap: 4px; text-decoration: none; }
+.dyn-shots img { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }

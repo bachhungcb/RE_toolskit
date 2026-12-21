@@ -58,6 +58,9 @@ services:
       MAX_DUMP_GB: ${MAX_DUMP_GB:-16}
       KEEP_DUMPS: ${KEEP_DUMPS:-false}
       INTEL_MAX_TARGETS: ${INTEL_MAX_TARGETS:-200}
+      # Dynamic analysis sandbox agent (sandbox/ on your PC). Empty token = feature off.
+      DYN_AGENT_TOKEN: ${DYN_AGENT_TOKEN:-}
+      DYN_MAX_RESULT_MB: ${DYN_MAX_RESULT_MB:-100}
       REDIS_ADDR: redis:6379
       DATA_DIR: /data
     volumes:

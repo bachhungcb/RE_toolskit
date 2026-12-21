@@ -305,6 +305,7 @@ func (a *App) handleDeleteSample(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "not found")
 		return
 	}
+	_, _ = a.db.Exec(`DELETE FROM dynamic_jobs WHERE sha256=?`, sha)
 	_ = os.Remove(a.samplePath(sha))
 	_ = os.RemoveAll(a.resultsDir(sha))
 	_ = a.rdb.Del(r.Context(), "log:"+sha).Err()

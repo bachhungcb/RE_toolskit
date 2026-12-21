@@ -18,8 +18,10 @@ import { IocView } from '@/features/iocs/IocView';
 const ReportView = lazy(() => import('./ReportView'));
 // IDA tab: big tables + code, loaded only when opened.
 const IdaView = lazy(() => import('@/features/ida/IdaView'));
+// Dynamic analysis (sandbox agent): loaded only when opened.
+const DynamicView = lazy(() => import('@/features/dynamic/DynamicView'));
 
-type Tab = 'overview' | 'report' | 'iocs' | 'ida' | 'files' | 'log';
+type Tab = 'overview' | 'report' | 'iocs' | 'ida' | 'dynamic' | 'files' | 'log';
 
 export default function SamplePage() {
   const { sha = '' } = useParams();
@@ -146,6 +148,7 @@ function SampleDetail({ s }: { s: Sample }) {
             { key: 'report', label: 'Báo cáo', disabled: !isDone },
             { key: 'iocs', label: 'IOCs', disabled: !iocs.data },
             ...(hasIda ? [{ key: 'ida' as const, label: 'IDA Pro' }] : []),
+            ...(s.kind === 'file' ? [{ key: 'dynamic' as const, label: 'Phân tích động' }] : []),
             { key: 'files', label: `File kết quả${files.data ? ` (${files.data.length})` : ''}`, disabled: !files.data?.length },
             { key: 'log', label: `Log (${log.lines.length})` },
           ]}
@@ -161,6 +164,10 @@ function SampleDetail({ s }: { s: Sample }) {
         ) : tab === 'ida' && hasIda ? (
           <Suspense fallback={<Loading />}>
             <IdaView sha={sha} />
+          </Suspense>
+        ) : tab === 'dynamic' && s.kind === 'file' ? (
+          <Suspense fallback={<Loading />}>
+            <DynamicView sample={s} />
           </Suspense>
         ) : tab === 'files' && files.data ? (
           <FilesView sha={sha} files={files.data} />
